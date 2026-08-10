@@ -1,5 +1,5 @@
 # ==========================================================================
-# RENDOXAR HQ - AUTO-UMBENENNER (V2 MASTER EDITION)
+# RENDOXAR HQ - AUTO RENAMER TOOL (V3 MASTER EDITION)
 # ==========================================================================
 import os
 import json
@@ -27,21 +27,17 @@ def get_instant_key(valid_keys, default='j'):
             return default
 
 print("========================================")
-print("   Rendoxar HQ - Auto-Umbenenner V2     ")
-print("  [+] UNDO-SCHUTZ & TEMP-RENAME [+]     ")
+print("  Rendoxar HQ - Auto Renamer V3 MASTER  ")
+print("  [+] TIME-SYNC & DYNAMIC SANDBOX [+]   ")
 print("========================================")
 
-# 1. Der ultimative Verzeichnis-Schutz (Whitelist)
-erlaubter_pfad = r"e:\007 python scripte\2- dateien umbenennen"
-aktueller_pfad = os.getcwd().lower()
+# 1. Dynamischer Verzeichnis-Schutz (Self-Locking Sandbox)
+# Ermittelt vollautomatisch den Ordner, in dem DIESE Datei liegt
+skript_ordner = os.path.dirname(os.path.abspath(__file__))
+os.chdir(skript_ordner)
 
-if aktueller_pfad != erlaubter_pfad:
-    print("\n[!] ALARM: Falscher Arbeitsordner!")
-    print(f"[!] Du bist hier: {os.getcwd()}")
-    print(f"[!] Das Tool darf AUSSCHLIESSLICH hier ausgefuehrt werden:\n[!] {erlaubter_pfad}")
-    print("\n[!] Script wird aus Sicherheitsgruenden sofort blockiert.")
-    input("Druecke Enter zum Beenden...")
-    exit()
+print(f"\n[+] SCHUTZ-ZONE AKTIV: Skript ist gesperrt auf Standort:")
+print(f"[+] {skript_ordner}")
 
 # 2. UNDO CHECK (Prueft ob eine rueckgaengig machbare Historie existiert)
 UNDO_FILE = "rename_history.json"
@@ -89,23 +85,37 @@ if not trennzeichen:
 startnummer_str = input("Mit welcher Zahl soll begonnen werden? (Standard: 1): ").strip()
 startnummer = int(startnummer_str) if startnummer_str.isdigit() else 1
 
-print("\nStarter Motor... Suche Dateien...")
+# 4. SORTIERUNGS-LOGIK (Die neue Time-Sync Waffe)
+print("\n[?] Wie sollen die Dateien sortiert werden, bevor sie nummeriert werden?")
+print("    [1] Alphabetisch (A-Z - Standard)")
+print("    [2] Chronologisch (Nach Erstellungsdatum - Perfekt für Game-Screenshots!)")
+print("    Deine Wahl [1/2] (Standard: 1): ", end="", flush=True)
+sort_choice = get_instant_key(['1', '2'], default='1')
+
+print("\n\nStarter Motor... Suche Dateien...")
 
 dateien = [d for d in os.listdir('.') if os.path.isfile(d) and d.lower().endswith(f".{dateityp}")]
-dateien.sort()
 
 if not dateien:
     print(f"\nKeine Dateien mit der Endung .{dateityp} gefunden!")
     input("Druecke Enter zum Beenden...")
     exit()
 
-# 4. Nullen berechnen
+# Sortieren ausfuehren
+if sort_choice == '2':
+    # Sortiert nach der exakten Entstehungszeit der Datei auf der Festplatte
+    dateien.sort(key=lambda x: os.path.getctime(x))
+else:
+    # Standard Alphabetisch
+    dateien.sort()
+
+# 5. Nullen berechnen
 max_zahl = startnummer + len(dateien) - 1
 stellen = len(str(max_zahl))
 if stellen < 2:
     stellen = 2
 
-# 5. Vorschau & Mapping erstellen
+# 6. Vorschau & Mapping erstellen
 umbenennungen = []
 zaehler = startnummer
 for alte_datei in dateien:
@@ -125,9 +135,9 @@ if len(umbenennungen) > 1:
     print(f"Letztes Bild: '{umbenennungen[-1][0]}' -> '{umbenennungen[-1][1]}'")
 
 print("\n[?] Alles korrekt? Umbenennen starten? (j/n): ", end="", flush=True)
-start_choice = get_instant_key(['j', 'n'], default='j')
+start_choice_btn = get_instant_key(['j', 'n'], default='j')
 
-if start_choice == 'j':
+if start_choice_btn == 'j':
     temp_list = []
     undo_list = []
     
@@ -155,7 +165,7 @@ if start_choice == 'j':
     try:
         with open(UNDO_FILE, 'w', encoding='utf-8') as f:
             json.dump(undo_list, f, indent=2)
-        print("\n[!] Undo-Historie gespeichert. Du kannst dieses Tool erneut starten, um die Aktion rueckgaengig zu machen!")
+        print("\n[!] Undo-Historie gespeichert. Neustart des Tools erlaubt das Rückgängigmachen!")
     except Exception as e:
         print(f"[WARNUNG] Konnte Undo-Historie nicht speichern: {e}")
 
