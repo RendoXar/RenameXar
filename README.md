@@ -1,69 +1,61 @@
-# 🏷️ RENDOXAR HQ // AUTO RENAME TOOL V2 MASTER
+<div align="center">
 
-![Python Version](https://img.shields.io/badge/Python-3.8%2B-ff5500?style=for-the-badge&logo=python&logoColor=white)
-![Collision Proof](https://img.shields.io/badge/Collision_Protection-2--PASS-00ff00?style=for-the-badge)
-![Undo Engine](https://img.shields.io/badge/Undo_Engine-ACTIVE-00ff00?style=for-the-badge)
-![Status](https://img.shields.io/badge/Status-OPERATIONAL-brightgreen?style=for-the-badge)
+<img src="docs/banner.svg" alt="RENDOXAR // RENAME STUDIO — Rename. Organize. Simplify." width="100%">
 
-Ein hochsicheres, kollisionsfreies Python-CLI-Tool zur automatisierten Batch-Umbenennung von Bild- und Mediendateien mit intelligenter Nullen-Formatierung (Leading Zeros) und automatischer Rückgängig-Funktion. Speziell entwickelt für die strukturierte Asset-Pflege des **Rendoxar HQ**.
+[English](README.md) · [Deutsch](README.de.md)
 
----
+![Status: Planning](https://img.shields.io/badge/Status-Planning-7960a3?style=flat-square) ![Target: Windows](https://img.shields.io/badge/Target-Windows-315c70?style=flat-square) ![Language: Rust](https://img.shields.io/badge/Planned-Rust-9b624c?style=flat-square)
 
-## ⚡ KEY FEATURES (V2 MASTER EDITION)
+**Small in size. Powerful in purpose.**
 
-* **🛡️ 2-Pass Temp-Renaming (Collision Protection):** Verhindert Betriebssystem-Abstürze (`FileExistsError`), indem Dateien in einer geschützten Zwischenphase gepuffert und erst danach final geschrieben werden.
-* **↩️ Integrierte Undo-Engine (`rename_history.json`):** Protokolliert jeden Umbenennungsvorgang. Bei Fehlbedienung kann der vorherige Zustand mit einem einzigen Tastendruck wiederhergestellt werden.
-* **⌨️ Instant-Keys (Windows Native):** Reagiert über `msvcrt` in der gleichen Millisekunde auf Tastendruck (`j`, `n`) – **kein Enter-Drücken erforderlich**.
-* **🎯 Smart Defaults:** Standardisiert Eingaben bei leerem Bestätigen (Dateityp = `webp`, Trennzeichen = `-`, Startnummer = `1`).
-* **🔢 Intelligente Nullen-Formatierung:** Berechnet dynamisch die erforderlichen Führenden Nullen basierend auf der Gesamtdateianzahl (z.B. `td2-01.webp` bis `td2-100.webp`).
-* **🔒 Whitelist Directory Guard:** Eine fest verdrahtete Pfadprüfung verhindert die versehentliche Ausführung im falschen Systemordner.
+A compact desktop utility for precise, predictable batch file renaming.
+
+[RENDOXAR HQ](https://rendoxar.de/) · [GFX Studio](https://github.com/RendoXar/GFX-Studio)
+
+</div>
 
 ---
 
-## 🛠️ INSTALLATION & ANFORDERUNGEN
+## 01 // THE IDEA
 
-### 1. Voraussetzungen
-* Python 3.8 oder höher muss auf dem System installiert sein (Keine externen Abhängigkeiten erforderlich, nutzt reine Python-Standardbibliotheken).
+Rename Studio is a planned standalone desktop tool for organizing file names without unnecessary complexity. The goal is a compact interface with powerful, carefully chosen functions and a particular focus on safe handling of existing files.
 
-### 2. Ausführung
-Keine Zusatzpakete nötig. Direkt über das Terminal oder per Doppelklick starten:
+No cloud services, accounts or telemetry are intended.
 
-```bash
-python name.py
-```
+## 02 // DESIGN DIRECTION
 
----
+| Area | Planned direction |
+|:---|:---|
+| Batch renaming | Rename multiple files using configurable rules |
+| Numbering | Sequential names with flexible leading zeros |
+| Sorting | Arrange the order before assigning new names |
+| Preview | Compare old and proposed names before applying changes |
+| Safety | Detect conflicts, avoid overwriting existing files and support recovery |
+| Desktop | Compact Windows interface with a consistent RendoXar identity |
+| Language | German and English |
 
-## 🚀 BEDIENUNG (HOW TO USE)
+These are initial planning goals, not implemented features. The exact feature set and user interface have not yet been decided.
 
-1. **Ziel-Pfad anpassen:** Öffne `name.py` und trage deinen gewünschten Arbeitsordner ein:
-   ```python
-   erlaubter_pfad = r"e:\007 python scripte\2- dateien umbenennen"
-   ```
-2. **Dateien ablegen:** Kopiere die umzubenennenden Dateien in diesen Pfad.
-3. **Skript ausführen:**
-   ```bash
-   python name.py
-   ```
-4. **Interaktive Konfiguration:**
-   * `[?] Dateityp:` -> z.B. `webp` (oder `Enter` drücken für Standard).
-   * `[?] Hauptname:` -> z.B. `td2`.
-   * `[?] Trennzeichen:` -> z.B. `-` (oder `Enter` drücken für Standard).
-   * `[?] Startnummer:` -> z.B. `1` (oder `Enter` drücken für Standard).
-   * `[?] Bestätigung:` -> `j` drücken für Start.
+## 03 // TECHNOLOGY
 
----
+**Rust** is the intended language. The GUI library, architecture and packaging approach are still open for evaluation.
 
-## ↩️ UNDO-PROTOKOLL (RÜCKGÄNGIG MACHEN)
+The aim is an independent, lightweight application rather than a large software suite.
 
-Falls eine Umbenennung versehentlich falsch konfiguriert wurde:
-1. Starte `name.py` einfach erneut im selben Ordner.
-2. Das Skript erkennt automatisch die Datei `rename_history.json`.
-3. Es poppt die Abfrage auf: `Möchtest du die LETZTE UMBENENNUNG RÜCKGÄNGIG MACHEN? (j/n)`
-4. Drücke `j` – **alle Dateinamen werden sofort in ihren Ursprungszustand zurückversetzt.**
+## 04 // PROJECT STATUS
+
+**Planning phase.** No new application code, executable or release is available.
+
+The earlier experimental Python renaming script has been retired from the current branch; its history remains in Git. Development of the successor has not started.
+
+The software license will be finalized before a public code release.
+
+<div align="center">
 
 ---
 
-## 📜 LIZENZ & CREDITS
+**RENDOXAR // DESKTOP STUDIO**
 
-Entwickelt von **RendoXar** für das **Rendoxar HQ** Ökosystem. All rights reserved.
+*Practical tools. Thoughtful design. Less unnecessary complexity.*
+
+</div>
