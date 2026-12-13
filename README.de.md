@@ -1,26 +1,26 @@
 <div align="center">
 
-<img src="docs/banner.svg" alt="RENDOXAR // RENAME STUDIO — Rename. Organize. Simplify." width="100%">
+<img src="assets/readme-banner.svg" alt="RenameXar — by RendoXar" width="100%">
+
+**Präzise und nachvollziehbare Stapelumbenennungen.**
+
+In Planung · Windows (Ziel) · Rust (geplant)
+
+[Projekt](https://github.com/RendoXar/RenameXar) · [Diskussion & Fehler](https://github.com/RendoXar/RenameXar/issues) · [Xar-Familie](https://github.com/RendoXar#xar-utility-family)
 
 [English](README.md) · [Deutsch](README.de.md)
-
-**Klein im Umfang. Stark in der Funktion.**
-
-Ein kompaktes Desktop-Werkzeug für präzise und nachvollziehbare Stapelumbenennungen.
-
-[RENDOXAR HQ](https://rendoxar.de/) · [GFX Studio](https://github.com/RendoXar/GFX-Studio)
 
 </div>
 
 ---
 
-## 01 // DIE IDEE
+## Überblick
 
-Rename Studio ist ein geplantes eigenständiges Desktop-Werkzeug zur Organisation von Dateinamen. Ziel ist eine kompakte Oberfläche mit leistungsfähigen, bewusst ausgewählten Funktionen und besonderem Augenmerk auf den sicheren Umgang mit vorhandenen Dateien.
+RenameXar ist ein geplantes eigenständiges Desktop-Werkzeug zur Organisation von Dateinamen. Ziel ist eine kompakte Oberfläche mit leistungsfähigen, bewusst ausgewählten Funktionen und besonderem Augenmerk auf den sicheren Umgang mit vorhandenen Dateien.
 
 Cloud-Dienste, Konten und Telemetrie sind nicht vorgesehen.
 
-## 02 // GESTALTUNGSRICHTUNG
+## Geplante Funktionen
 
 | Bereich | Geplante Ausrichtung |
 |:---|:---|
@@ -34,26 +34,30 @@ Cloud-Dienste, Konten und Telemetrie sind nicht vorgesehen.
 
 Dies sind erste Planungsziele, keine bereits implementierten Funktionen. Der genaue Funktionsumfang und die Benutzeroberfläche stehen noch nicht fest.
 
-## 03 // TECHNIK
+## Technik
 
 Als Programmiersprache ist **Rust** vorgesehen. GUI-Bibliothek, Architektur und Paketierung werden noch ausgewählt.
 
 Ziel ist eine eigenständige, schlanke Anwendung und keine große Software-Suite.
 
-## 04 // PROJEKTSTATUS
+## Projektstatus
 
 **Planungsphase.** Es gibt noch keinen neuen Programmcode, keine EXE und kein Release.
 
 Das frühere experimentelle Python-Skript wurde aus dem aktuellen Branch entfernt. Seine Versionshistorie bleibt in Git erhalten. Die Entwicklung des Nachfolgers hat noch nicht begonnen.
 
-Die Softwarelizenz wird vor Veröffentlichung des neuen Quellcodes festgelegt.
+## Lizenz
 
-<div align="center">
+Die Softwarelizenz wird vor Veröffentlichung des neuen Quellcodes festgelegt.
 
 ---
 
-**RENDOXAR // DESKTOP STUDIO**
+<div align="center">
 
-*Praktische Werkzeuge. Durchdachtes Design. Weniger unnötige Komplexität.*
+**Xar utility family · by RendoXar**
+
+Eigenständig. Lokal. Auf das Wesentliche konzentriert.
+
+[RENDOXAR HQ](https://rendoxar.de/) · [GitHub](https://github.com/RendoXar)
 
 </div>
