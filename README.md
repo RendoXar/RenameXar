@@ -1,28 +1,26 @@
 <div align="center">
 
-<img src="docs/banner.svg" alt="RENDOXAR // RENAME STUDIO — Rename. Organize. Simplify." width="100%">
+<img src="assets/readme-banner.svg" alt="RenameXar — by RendoXar" width="100%">
+
+**Precise, predictable batch file renaming.**
+
+In planning · Windows (target) · Rust (planned)
+
+[Project](https://github.com/RendoXar/RenameXar) · [Issues & ideas](https://github.com/RendoXar/RenameXar/issues) · [Xar family](https://github.com/RendoXar#xar-utility-family)
 
 [English](README.md) · [Deutsch](README.de.md)
-
-![Status: Planning](https://img.shields.io/badge/Status-Planning-7960a3?style=flat-square) ![Target: Windows](https://img.shields.io/badge/Target-Windows-315c70?style=flat-square) ![Language: Rust](https://img.shields.io/badge/Planned-Rust-9b624c?style=flat-square)
-
-**Small in size. Powerful in purpose.**
-
-A compact desktop utility for precise, predictable batch file renaming.
-
-[RENDOXAR HQ](https://rendoxar.de/) · [GFX Studio](https://github.com/RendoXar/GFX-Studio)
 
 </div>
 
 ---
 
-## 01 // THE IDEA
+## Overview
 
-Rename Studio is a planned standalone desktop tool for organizing file names without unnecessary complexity. The goal is a compact interface with powerful, carefully chosen functions and a particular focus on safe handling of existing files.
+RenameXar is a planned standalone desktop tool for organizing file names without unnecessary complexity. The goal is a compact interface with powerful, carefully chosen functions and a particular focus on safe handling of existing files.
 
 No cloud services, accounts or telemetry are intended.
 
-## 02 // DESIGN DIRECTION
+## Planned features
 
 | Area | Planned direction |
 |:---|:---|
@@ -36,26 +34,30 @@ No cloud services, accounts or telemetry are intended.
 
 These are initial planning goals, not implemented features. The exact feature set and user interface have not yet been decided.
 
-## 03 // TECHNOLOGY
+## Technology
 
 **Rust** is the intended language. The GUI library, architecture and packaging approach are still open for evaluation.
 
 The aim is an independent, lightweight application rather than a large software suite.
 
-## 04 // PROJECT STATUS
+## Project status
 
 **Planning phase.** No new application code, executable or release is available.
 
 The earlier experimental Python renaming script has been retired from the current branch; its history remains in Git. Development of the successor has not started.
 
-The software license will be finalized before a public code release.
+## License
 
-<div align="center">
+The software license will be finalized before a public code release.
 
 ---
 
-**RENDOXAR // DESKTOP STUDIO**
+<div align="center">
 
-*Practical tools. Thoughtful design. Less unnecessary complexity.*
+**Xar utility family · by RendoXar**
+
+Standalone. Local. Focused on what matters.
+
+[RENDOXAR HQ](https://rendoxar.de/) · [GitHub](https://github.com/RendoXar)
 
 </div>
