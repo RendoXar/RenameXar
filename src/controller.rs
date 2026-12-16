@@ -4,7 +4,7 @@ use crate::updater_core::{self, Offer, Package};
 use crate::{FileRow, MainWindow, ReviewRow, RuleRow};
 use renamexar::settings::{self, Profile, Settings};
 use renamexar::{
-    files::{ImportReport, Job, Numbering, SortBy},
+    files::{ImportReport, Job, Numbering, Preview, SortBy},
     rules::{Entry, Rule},
 };
 use slint::winit_030::{winit, EventResult, WinitWindowAccessor};
@@ -118,6 +118,9 @@ enum UpdateState {
 pub struct Controller {
     ui: slint::Weak<MainWindow>,
     job: Job,
+    preview_revision: u64,
+    rendered_revision: Option<u64>,
+    preview_worker: Option<(u64, mpsc::Receiver<Result<Preview, String>>)>,
     prefs: Settings,
     update: UpdateState,
     update_rx: Option<mpsc::Receiver<UpdateState>>,
@@ -146,6 +149,7 @@ impl Controller {
             Err(e) => (Settings::default(), Some(e.to_string())),
         };
         ui.set_english(prefs.english);
+        ui.set_product_version(updater_core::VERSION.into());
         ui.set_history_limit(prefs.history_limit as i32);
         let mut warnings = load_error.into_iter().collect::<Vec<_>>();
         match settings::remnants() {
@@ -165,6 +169,9 @@ impl Controller {
         let state = Rc::new(RefCell::new(Self {
             ui: ui.as_weak(),
             job: Job::default(),
+            preview_revision: 0,
+            rendered_revision: None,
+            preview_worker: None,
             prefs,
             update: UpdateState::Idle,
             update_rx: None,
@@ -201,6 +208,7 @@ impl Controller {
         #[cfg(windows)]
         bind!(on_dialog_finished, || dialog_finished());
         bind!(on_import_finished, || import_finished());
+        bind!(on_preview_finished, || preview_finished());
         bind!(on_select_file, |id, selected| select_file(id, selected));
         bind!(on_activate_file, |id| activate_file(id));
         bind!(on_file_command, |command| file_command(command));
@@ -285,11 +293,70 @@ impl Controller {
         }
     }
     fn refresh(&mut self) {
-        let Some(ui) = self.ui.upgrade() else {
+        let Some(ui) = self.ui.upgrade() else { return; };
+        self.preview_revision = self.preview_revision.wrapping_add(1);
+        self.rendered_revision = None;
+        ui.set_has_check(false);
+        ui.set_recovery_blocked(self.recovery_blocked);
+        self.render_updates();
+        self.refresh_chrome();
+        self.start_preview();
+    }
+
+    fn start_preview(&mut self) {
+        const WORKER_THRESHOLD: usize = 2000;
+        let Some(ui) = self.ui.upgrade() else { return; };
+        if self.preview_worker.is_some() {
+            ui.set_preview_pending(true);
             return;
-        };
+        }
+        if self.job.files().len() < WORKER_THRESHOLD {
+            let preview = self.job.preview();
+            self.render_preview(preview);
+            return;
+        }
+        ui.set_preview_pending(true);
+        let revision = self.preview_revision;
+        let snapshot = self.job.preview_snapshot();
+        match spawn_worker("renamexar-preview", self.ui.clone(), |ui| ui.invoke_preview_finished(), move || {
+            Ok(snapshot.preview())
+        }) {
+            Ok(rx) => self.preview_worker = Some((revision, rx)),
+            Err(error) => {
+                ui.set_preview_pending(false);
+                ui.set_summary(error.clone().into());
+                self.status(error);
+            }
+        }
+    }
+
+    fn preview_finished(&mut self) {
+        let Some((revision, rx)) = self.preview_worker.take() else { return; };
+        if revision != self.preview_revision {
+            // At most one preview task exists; coalesce intermediate edits.
+            self.start_preview();
+            return;
+        }
+        match rx.try_recv() {
+            Ok(Ok(preview)) => self.render_preview(preview),
+            result => {
+                if let Some(ui) = self.ui.upgrade() {
+                    let error = match result {
+                        Ok(Err(error)) => error,
+                        Err(error) => error.to_string(),
+                        Ok(Ok(_)) => unreachable!(),
+                    };
+                    ui.set_preview_pending(false);
+                    ui.set_summary(error.clone().into());
+                    self.status(error);
+                }
+            }
+        }
+    }
+
+    fn render_preview(&mut self, p: Preview) {
+        let Some(ui) = self.ui.upgrade() else { return; };
         let en = ui.get_english();
-        let p = self.job.preview();
         let count = p.rows.len();
         let error = self.draft_error.as_ref().or(p.rule_error.as_ref());
         ui.set_rule_error(error.map_or_else(SharedString::default, |e| e.as_str().into()));
@@ -309,6 +376,8 @@ impl Controller {
             )
             .into(),
         );
+        self.rendered_revision = Some(self.preview_revision);
+        ui.set_preview_pending(false);
         ui.set_has_check(p.can_check() && self.draft_error.is_none() && !self.recovery_blocked);
         ui.set_recovery_blocked(self.recovery_blocked);
         self.render_updates();
@@ -335,6 +404,11 @@ impl Controller {
             })
             .collect();
         ui.set_rows(model(rows));
+    }
+
+    fn refresh_chrome(&mut self) {
+        let Some(ui) = self.ui.upgrade() else { return; };
+        let en = ui.get_english();
         ui.set_profiles(model(
             std::iter::once(t(en, "Profil laden", "Load profile").into())
                 .chain(
@@ -1305,49 +1379,31 @@ impl Controller {
             self.refresh();
             return;
         }
-        let preview = self.job.preview();
-        if !preview.can_check() {
+        if self.rendered_revision != Some(self.preview_revision) || self.ui.upgrade().is_none_or(|ui| !ui.get_has_check()) {
             return;
         }
         #[cfg(windows)]
         {
             use renamexar::executor::{prepare, RequestedChange};
-            let ids: HashSet<u64> = preview
-                .rows
-                .iter()
-                .filter(|r| r.changed)
-                .map(|r| r.id)
-                .collect();
-            let requests: Result<Vec<_>, String> = self
-                .job
-                .files()
-                .iter()
-                .zip(preview.rows)
-                .filter(|(_, r)| r.selected)
-                .map(|(f, r)| {
-                    Ok(RequestedChange {
-                        captured: f
-                            .captured()
-                            .ok_or("Missing captured file identity")?
-                            .clone(),
-                        target: r.target?,
-                    })
-                })
-                .collect();
-            let requests = match requests {
-                Ok(v) => v,
-                Err(e) => {
-                    self.status(e);
-                    return;
-                }
-            };
+            let snapshot = self.job.preview_snapshot();
             let Some(ui) = self.ui.upgrade() else {
                 return;
             };
             match spawn_worker("renamexar-check", self.ui.clone(), |ui| ui.invoke_check_finished(), move || {
-                prepare(requests)
-                    .map(|p| Checked::Rename(p, ids))
-                    .map_err(|e| e.to_string())
+                let preview = snapshot.preview();
+                if !preview.can_check() { return Err("Preview is not valid".into()); }
+                let ids: HashSet<u64> = preview.rows.iter().filter(|r| r.changed).map(|r| r.id).collect();
+                let requests: Result<Vec<_>, String> = snapshot.files().iter().zip(preview.rows)
+                    .filter(|(_, row)| row.selected)
+                    .map(|(file, row)| {
+                        if file.id() != row.id { return Err("Preview row identity changed".into()); }
+                        Ok(RequestedChange {
+                            captured: file.captured().ok_or("Missing captured file identity")?.clone(),
+                            target: row.target?,
+                        })
+                    })
+                    .collect();
+                prepare(requests?).map(|p| Checked::Rename(p, ids)).map_err(|e| e.to_string())
             }) {
                 Ok(rx) => {
                     self.checking = Some(rx);

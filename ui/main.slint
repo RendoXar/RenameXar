@@ -32,10 +32,10 @@ component Action inherits Rectangle {
     in property <bool> icon-only: false;
     in property <bool> selected: false;
     callback clicked;
-    min-width: 32px; height: 32px;
+    min-width: root.primary ? 136px : 32px; height: 32px;
     horizontal-stretch: 0; vertical-stretch: 0;
     border-radius: 6px; border-width: root.navigation-tab || (root.flat && !keys.has-focus) ? 0px : 1px;
-    border-color: root.enabled && (touch.has-hover || keys.has-focus) ? Xar.cyan : (root.primary && root.enabled ? #52717b : Xar.border);
+    border-color: root.primary && root.enabled ? #64ebfa : (root.enabled && (touch.has-hover || keys.has-focus) ? Xar.cyan : Xar.border);
     background: root.primary && root.enabled ? (touch.has-hover ? #64ebfa : Xar.cyan) : (root.navigation-tab ? transparent : (touch.has-hover && root.enabled ? #233039 : (root.path-field ? Xar.field : (root.flat ? transparent : #1d242a))));
     accessible-role: button;
     accessible-label: root.label;
@@ -43,7 +43,7 @@ component Action inherits Rectangle {
     accessible-action-default => { if root.enabled {root.clicked();} }
     forward-focus: keys;
     if !root.icon-only: Label {
-        text: root.label; font-size: 13px;
+        text: root.label; font-size: root.primary ? 14px : 13px;
         color: root.primary && root.enabled ? #04161e : (root.navigation-tab && root.selected ? Xar.cyan : (!root.enabled ? Xar.muted : (root.selected ? Xar.cyan : ((root.navigation-tab || root.flat) && !touch.has-hover ? Xar.muted : Xar.text))));
         x: root.path-field ? 10px : 0px;
         width: root.width - (root.path-field ? 20px : 0px);
@@ -125,6 +125,8 @@ export component MainWindow inherits Window {
     in-out property <bool> collapsed: false;
     in property <bool> busy: false;
     in property <bool> has-check: false;
+    in property <bool> preview-pending: false;
+    in property <string> product-version: "";
     in property <[FileRow]> rows;
     in property <[RuleRow]> rule-rows;
     in property <[string]> rule-types;
@@ -176,6 +178,7 @@ export component MainWindow inherits Window {
     in-out property <bool> sort-descending: false;
     callback dialog-finished();
     callback import-finished();
+    callback preview-finished();
     callback select-file(string, bool);
     callback activate-file(string);
     callback file-command(int);
@@ -225,7 +228,7 @@ export component MainWindow inherits Window {
             }
             Rectangle {
                 horizontal-stretch: 1;
-                Label { text: "0.1.0 · " + (root.english ? "Development" : "Entwicklung"); color: Xar.muted; font-size: 11px; }
+                Label { text: root.product-version + " · " + (root.english ? "Development" : "Entwicklung"); color: Xar.muted; font-size: 11px; }
                 TouchArea { pointer-event(event) => { if event.kind == PointerEventKind.down && event.button == PointerEventButton.left { root.window-command(3); } } }
             }
             for label[index] in ["−", "□", "×"]: Rectangle {
@@ -281,13 +284,13 @@ export component MainWindow inherits Window {
                         background: row.id == root.active-file ? #14343e : (Math.mod(index, 2) == 0 ? Xar.field : #13181d);
                         HorizontalLayout {
                             padding-left: 8px; padding-right: 8px; spacing: 8px;
-                            XarCheckBox { width: 64px; checked: row.selected; enabled: root.editable; toggled => { root.select-file(row.id,self.checked); } }
+                            XarCheckBox { width: 64px; checked: row.selected; enabled: root.editable && !root.preview-pending; toggled => { root.select-file(row.id,self.checked); } }
                             Rectangle {
                                 horizontal-stretch: 1;
                                 Label { x: 0px; width: parent.width / 2 - 5px; text: row.original; color: row.selected ? Xar.text : Xar.muted; overflow: elide; }
                                 Rectangle { x: parent.width / 2; width: 1px; height: parent.height; background: Xar.border; }
                                 Label { x: parent.width / 2 + 8px; width: parent.width / 2 - 8px; text: row.proposed; overflow: elide; color: row.invalid ? Xar.error : (row.changed ? Xar.cyan : Xar.muted); }
-                                TouchArea { enabled: root.editable; clicked => { root.activate-file(row.id); } }
+                                TouchArea { enabled: root.editable && !root.preview-pending; clicked => { root.activate-file(row.id); } }
                             }
                         }
                     }
@@ -337,7 +340,7 @@ export component MainWindow inherits Window {
             Action {label: "×"; width: 32px; enabled: root.editable; clicked => {root.rule-command(3);} }
         }
         if root.rule-error != "": Label { text: root.rule-error; color: Xar.error; height: 20px; overflow: elide; }
-        Label {text: root.recovery-blocked ? (root.english ? "Recovery required · open History" : "Wiederherstellung erforderlich · Verlauf öffnen") : root.summary; color: root.recovery-blocked ? Xar.warning : Xar.muted; font-size: 11px; height: 18px; overflow: elide;}
+        Label {text: root.recovery-blocked ? (root.english ? "Recovery required · open History" : "Wiederherstellung erforderlich · Verlauf öffnen") : (root.preview-pending ? (root.english ? "Calculating current preview…" : "Aktuelle Vorschau wird berechnet…") : root.summary); color: root.recovery-blocked ? Xar.warning : Xar.muted; font-size: 11px; height: 18px; overflow: elide;}
         HorizontalLayout {
             height: 32px; spacing: 10px;
             Label {text: "/"; color: Xar.cyan; font-weight: 700;}
@@ -345,7 +348,7 @@ export component MainWindow inherits Window {
             Action {label: root.english ? "Settings" : "Einstellungen"; flat: true; width: 94px; enabled: root.editable; clicked => {root.settings-open = true;} }
             Action {label: root.english ? "History" : "Verlauf"; flat: true; width: 64px; enabled: root.editable; clicked => {root.open-history();} }
             Label {text: root.status; color: Xar.muted; font-size: 11px; horizontal-stretch: 1; overflow: elide;}
-            Action {label: root.english ? "Check job" : "Auftrag prüfen"; width: 144px; primary: true; enabled: root.editable && root.has-check; clicked => {root.check-job();} }
+            Action {label: root.english ? "Check job" : "Auftrag prüfen"; width: 144px; primary: true; enabled: root.editable && root.has-check && !root.preview-pending; clicked => {root.check-job();} }
         }
     }
     if root.settings-open: Rectangle {
@@ -435,7 +438,7 @@ export component MainWindow inherits Window {
                 HorizontalLayout {
                     Rectangle {horizontal-stretch: 1;}
                     Action {label: root.english ? "Cancel" : "Abbrechen"; width: 100px; clicked => {root.install-confirm = false;}}
-                    Action {label: root.english ? "Install" : "Installieren"; width: 120px; primary: true; enabled: root.update-phase == 5 && root.update-allowed && !root.busy; clicked => {root.install-confirm = false;root.update-install();}}
+                    Action {label: root.english ? "Install" : "Installieren"; width: 136px; primary: true; enabled: root.update-phase == 5 && root.update-allowed && !root.busy; clicked => {root.install-confirm = false;root.update-install();}}
                 }
             }
         }

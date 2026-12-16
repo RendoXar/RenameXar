@@ -112,7 +112,7 @@ pub struct Job {
     paths: HashSet<PathBuf>,
     next_id: u64,
     rules: Vec<Entry>,
-    compiled: std::cell::OnceCell<Result<Engine, String>>,
+    compiled: std::sync::Arc<std::sync::OnceLock<Result<Engine, String>>>,
     numbering: Numbering,
     extension_filter: Option<String>,
 }
@@ -157,12 +157,25 @@ impl Job {
     pub fn is_visible(&self, file: &FileEntry) -> bool {
         visible(&file.path, self.extension_filter.as_deref())
     }
+    /// Read-only snapshot for a single preview/preflight worker. Do not copy
+    /// the path deduplication index; share the immutable compiled rule revision.
+    pub fn preview_snapshot(&self) -> Self {
+        Self {
+            files: self.files.clone(),
+            rules: self.rules.clone(),
+            compiled: self.compiled.clone(),
+            numbering: self.numbering,
+            extension_filter: self.extension_filter.clone(),
+            ..Self::default()
+        }
+    }
+
     pub fn rules(&self) -> &[Entry] {
         &self.rules
     }
     pub fn set_rules(&mut self, rules: Vec<Entry>) {
         self.rules = rules;
-        self.compiled.take();
+        self.compiled = Default::default();
     }
     pub fn set_numbering(&mut self, numbering: Numbering) {
         self.numbering = numbering;
