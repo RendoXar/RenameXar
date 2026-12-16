@@ -28,6 +28,10 @@ pub enum Record {
     Intent { index: usize },
     Applied { index: usize },
     Complete,
+    Rollback { applied: usize },
+    UndoIntent { index: usize },
+    UndoApplied { index: usize },
+    Restored,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -36,6 +40,8 @@ pub struct State {
     pub applied: usize,
     pub pending_intent: bool,
     pub complete: bool,
+    pub rolling_back: bool,
+    pub restored: bool,
 }
 
 fn invalid(message: &'static str) -> io::Error {
@@ -54,17 +60,27 @@ impl State {
             return Err(invalid("Invalid recovery plan"));
         }
         validate_sequence(&steps)?;
-        Ok(Self { steps, applied: 0, pending_intent: false, complete: false })
+        Ok(Self { steps, applied: 0, pending_intent: false, complete: false, rolling_back: false, restored: false })
     }
 
     fn accepts(&self, record: &Record) -> bool {
-        if self.complete {
-            return false;
-        }
+        if self.restored { return false; }
         match record {
-            Record::Intent { index } => !self.pending_intent && *index == self.applied && *index < self.steps.len(),
-            Record::Applied { index } => self.pending_intent && *index == self.applied && *index < self.steps.len(),
-            Record::Complete => !self.pending_intent && self.applied == self.steps.len(),
+            Record::Rollback { applied } => {
+                !self.rolling_back && (*applied == self.applied
+                    || (self.pending_intent && self.applied.checked_add(1) == Some(*applied)))
+                    && *applied <= self.steps.len()
+            }
+            Record::UndoIntent { index } => self.rolling_back && !self.pending_intent
+                && self.applied.checked_sub(1) == Some(*index),
+            Record::UndoApplied { index } => self.rolling_back && self.pending_intent
+                && self.applied.checked_sub(1) == Some(*index),
+            Record::Restored => self.rolling_back && !self.pending_intent && self.applied == 0,
+            Record::Intent { index } => !self.complete && !self.rolling_back && !self.pending_intent
+                && *index == self.applied && *index < self.steps.len(),
+            Record::Applied { index } => !self.complete && !self.rolling_back && self.pending_intent
+                && *index == self.applied && *index < self.steps.len(),
+            Record::Complete => !self.complete && !self.rolling_back && !self.pending_intent && self.applied == self.steps.len(),
             Record::Plan { .. } => false,
         }
     }
@@ -77,6 +93,10 @@ impl State {
                 self.pending_intent = false;
             }
             Record::Complete => self.complete = true,
+            Record::Rollback { applied } => { self.applied = *applied; self.pending_intent = false; self.complete = false; self.rolling_back = true; }
+            Record::UndoIntent { .. } => self.pending_intent = true,
+            Record::UndoApplied { .. } => { self.applied -= 1; self.pending_intent = false; }
+            Record::Restored => self.restored = true,
             Record::Plan { .. } => unreachable!(),
         }
     }
@@ -101,15 +121,28 @@ impl Journal {
     /// create_new never replaces an existing recovery file.
     pub fn create(path: &Path, steps: Vec<PlannedStep>) -> io::Result<Self> {
         let state = State::new(steps)?;
-        let bytes = encode(&Record::Plan { schema: 2, steps: state.steps.clone() })?;
+        let bytes = encode(&Record::Plan { schema: 3, steps: state.steps.clone() })?;
         // Bound the entire record stream before touching user files.
-        let upper_bound = (bytes.len() as u64).saturating_add((state.steps.len() as u64).saturating_mul(128)).saturating_add(128);
+        let upper_bound = (bytes.len() as u64).saturating_add((state.steps.len() as u64).saturating_mul(256)).saturating_add(128);
         if upper_bound > MAX_JOURNAL_BYTES {
             return Err(invalid("Recovery plan exceeds supported journal size"));
         }
         let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
         file.write_all(&bytes)?;
         file.sync_all()?;
+        Ok(Self { file, state, failed: false })
+    }
+
+    /// Open an existing validated journal without truncating it. Caller
+    /// holds the application storage lock and has confirmed the exact state.
+    #[cfg(windows)]
+    pub(crate) fn reopen(path: &Path, expected: &State) -> io::Result<Self> {
+        use std::os::windows::fs::OpenOptionsExt;
+        // Allow other readers, but no other writer or deleter while open.
+        let mut file = OpenOptions::new().read(true).append(true)
+            .share_mode(1).custom_flags(0x0020_0000).open(path)?;
+        let state = read_state(&mut file)?;
+        if &state != expected { return Err(invalid("Journal changed since review")); }
         Ok(Self { file, state, failed: false })
     }
 
@@ -143,14 +176,31 @@ impl Journal {
     pub fn complete(&mut self) -> io::Result<()> {
         self.append(Record::Complete)
     }
+
+    pub(crate) fn rollback(&mut self, applied: usize) -> io::Result<()> {
+        self.append(Record::Rollback { applied })
+    }
+    pub(crate) fn undo_intent(&mut self, index: usize) -> io::Result<()> {
+        self.append(Record::UndoIntent { index })
+    }
+    pub(crate) fn undo_applied(&mut self, index: usize) -> io::Result<()> {
+        self.append(Record::UndoApplied { index })
+    }
+    pub(crate) fn restored(&mut self) -> io::Result<()> {
+        self.append(Record::Restored)
+    }
 }
 
 /// Read-only inspection after restart. A pending intent is ambiguous until
 /// the actual directory entries and identity have been inspected.
 /// A corrupt or torn record is an error and must be retained for recovery.
 pub fn inspect(path: &Path) -> io::Result<State> {
+    read_state(File::open(path)?)
+}
+
+fn read_state(reader: impl Read) -> io::Result<State> {
     let mut bytes = Vec::new();
-    File::open(path)?.take(MAX_JOURNAL_BYTES + 1).read_to_end(&mut bytes)?;
+    reader.take(MAX_JOURNAL_BYTES + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > MAX_JOURNAL_BYTES || !bytes.ends_with(b"\n") {
         return Err(invalid("Oversized or incomplete recovery record"));
     }
@@ -284,8 +334,11 @@ impl State {
         if pending_applied && !self.pending_intent {
             return Err(invalid("No pending intent to reconcile"));
         }
-        let count = self.applied.checked_add(usize::from(pending_applied))
-            .ok_or_else(|| invalid("Operation count overflow"))?;
+        let count = if self.rolling_back {
+            self.applied.checked_sub(usize::from(pending_applied))
+        } else {
+            self.applied.checked_add(usize::from(pending_applied))
+        }.ok_or_else(|| invalid("Operation count overflow"))?;
         replay(&self.steps, count)
     }
 }
@@ -333,5 +386,35 @@ mod location_tests {
         let mut bad = step(2,"b","c");
         bad.file_written += 1;
         assert!(State::new(vec![step(2,"a","b"),bad]).is_err());
+    }
+}
+
+
+#[cfg(test)]
+mod rollback_tests {
+    use super::*;
+    #[test]
+    fn inverse_intent_survives_restart() {
+        let path = std::env::temp_dir().join(format!("renamexar-rollback-test-{}-{}.jsonl",
+            std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let step = PlannedStep {
+            directory: "C:\\Test".encode_utf16().collect(), directory_volume: 7,
+            directory_id: [1;16], source: "a".into(), target: "b".into(),
+            file_volume: 7, file_id: [2;16], file_size: 1, file_written: 2, file_created: 3,
+        };
+        let mut j = Journal::create(&path, vec![step]).unwrap();
+        j.intent(0).unwrap();
+        // Native forward operation happened, but its Applied record did not.
+        j.rollback(1).unwrap();
+        j.undo_intent(0).unwrap();
+        let recovered = inspect(&path).unwrap();
+        assert!(recovered.rolling_back && recovered.pending_intent);
+        assert_eq!(recovered.locations(false).unwrap()[0].current, "b");
+        assert_eq!(recovered.locations(true).unwrap()[0].current, "a");
+        j.undo_applied(0).unwrap();
+        j.restored().unwrap();
+        assert!(inspect(&path).unwrap().restored);
+        drop(j);
+        std::fs::remove_file(path).unwrap();
     }
 }

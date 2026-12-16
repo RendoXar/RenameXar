@@ -168,6 +168,8 @@ fn ensure_dir(path: &Path) -> io::Result<()> {
 /// The app-wide single-instance guard is a separate startup requirement.
 struct Storage {
     recovery: PathBuf,
+    history: PathBuf,
+    _history_handle: Directory,
     _lock: File,
     _data_handle: Directory,
     _recovery_handle: Directory,
@@ -186,12 +188,18 @@ impl Storage {
         }
         let lock = OpenOptions::new().read(true).write(true).create(true).truncate(false)
             .share_mode(0).custom_flags(0x0020_0000).open(&lock_path)?;
-        // Until history/recovery management is integrated, even a completed
-        // journal must be explicitly processed before starting another job.
-        if fs::read_dir(&recovery)?.next().transpose()?.is_some() {
+        let history = data.join("history");
+        ensure_dir(&history)?;
+        let history_handle = Directory::open(&history)?;
+        Ok(Self { recovery, history, _history_handle: history_handle, _lock: lock,
+            _data_handle: data_handle, _recovery_handle: recovery_handle })
+    }
+
+    fn require_idle(&self) -> io::Result<()> {
+        if fs::read_dir(&self.recovery)?.next().transpose()?.is_some() {
             return Err(invalid("Recovery directory contains an unresolved or unarchived record"));
         }
-        Ok(Self { recovery, _lock: lock, _data_handle: data_handle, _recovery_handle: recovery_handle })
+        Ok(())
     }
 
     fn journal(&self, steps: Vec<PlannedStep>) -> io::Result<(PathBuf, Journal)> {
@@ -238,6 +246,7 @@ fn run(
         }
     }
     let storage = Storage::open(&program)?;
+    storage.require_idle()?;
     // Re-check the whole plan before its first mutation. Do not silently
     // substitute new target names or changed temporary operations.
     let fresh = prepare(prepared.requests.clone())?;
@@ -291,7 +300,11 @@ fn run(
     if let Err(e) = journal.complete() {
         return Ok(Outcome::Stopped { journal: path, applied: journal.state().applied, reason: e.to_string() });
     }
-    Ok(Outcome::Completed { journal: path, operations: count })
+    drop(journal);
+    let archived = storage.archive(&path)?;
+    // Retention failure is reported separately by the history API. Never
+    // change a successful file operation into a second rename attempt.
+    Ok(Outcome::Completed { journal: archived, operations: count })
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -308,7 +321,8 @@ pub fn inspect_pending(state: &State) -> io::Result<PendingLocation> {
     if !state.pending_intent {
         return Ok(PendingLocation::NoPendingIntent);
     }
-    let r = state.steps.get(state.applied).ok_or_else(|| invalid("Missing pending step"))?;
+    let index = if state.rolling_back { state.applied.checked_sub(1).ok_or_else(|| invalid("Invalid inverse index"))? } else { state.applied };
+    let r = state.steps.get(index).ok_or_else(|| invalid("Missing pending step"))?;
     let dir = checked_directory(&directory_path(r), &dir_identity(r))?;
     let expected = recorded_stamp(r);
     let names = snapshot(&directory_path(r))?;
@@ -318,8 +332,9 @@ pub fn inspect_pending(state: &State) -> io::Result<PendingLocation> {
         if !names.iter().any(|n| n == name) { return Ok(false); }
         Ok(dir.open_source(name, false)?.stamp()? == expected)
     };
-    let at_source = at(&r.source)?;
-    let at_target = at(&r.target)?;
+    let (source, target) = if state.rolling_back { (&r.target, &r.source) } else { (&r.source, &r.target) };
+    let at_source = at(source)?;
+    let at_target = at(target)?;
     Ok(match (at_source, at_target) {
         (true, false) => PendingLocation::StillAtSource,
         (false, true) => PendingLocation::AtTarget,
@@ -358,6 +373,307 @@ pub fn prepare_restore(state: &State) -> io::Result<Option<Prepared>> {
     prepare(requests).map(Some)
 }
 
+
+/// Only accept filenames produced by the journal allocator. No user-supplied
+/// relative paths, streams, or other application files may enter history APIs.
+fn job_name(name: &str) -> bool {
+    name.strip_prefix("job-").and_then(|s| s.strip_suffix(".jsonl"))
+        .and_then(|s| s.split_once('-'))
+        .is_some_and(|(pid, time)| !pid.is_empty() && !time.is_empty()
+            && pid.bytes().all(|b| b.is_ascii_digit())
+            && time.bytes().all(|b| b.is_ascii_digit()))
+}
+
+fn owned_record(path: &Path) -> io::Result<State> {
+    if !path.file_name().and_then(|n| n.to_str()).is_some_and(job_name) {
+        return Err(invalid("Unknown journal filename"));
+    }
+    reject_reparse_ancestors(path)?;
+    if !fs::symlink_metadata(path)?.is_file() {
+        return Err(invalid("Journal is not a regular file"));
+    }
+    let dir = Directory::open(path.parent().ok_or_else(|| invalid("Missing journal parent"))?)?;
+    // The native guard also rejects hardlinks and aliases.
+    let _source = dir.open_source(path.file_name().and_then(|n| n.to_str()).ok_or_else(|| invalid("Invalid journal name"))?, false)?;
+    crate::recovery::inspect(path)
+}
+
+/// This moves app-owned metadata only, never a user's file. The no-replace
+/// flag is mandatory; both directories are held under the storage lock.
+fn move_record(from: &Path, to: &Path) -> io::Result<()> {
+    use windows_sys::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_WRITE_THROUGH};
+    reject_reparse_ancestors(from)?;
+    reject_reparse_ancestors(to.parent().ok_or_else(|| invalid("Missing destination"))?)?;
+    let wide = |p: &Path| p.as_os_str().encode_wide().chain(std::iter::once(0)).collect::<Vec<_>>();
+    let a = wide(from);
+    let b = wide(to);
+    if unsafe { MoveFileExW(a.as_ptr(), b.as_ptr(), MOVEFILE_WRITE_THROUGH) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+impl Storage {
+    fn archive(&self, path: &Path) -> io::Result<PathBuf> {
+        if path.parent() != Some(self.recovery.as_path()) {
+            return Err(invalid("Not a recovery record"));
+        }
+        let state = owned_record(path)?;
+        if !(state.complete || state.restored) || state.pending_intent {
+            return Err(invalid("Unresolved record must remain in recovery"));
+        }
+        let target = self.history.join(path.file_name().ok_or_else(|| invalid("Missing record name"))?);
+        move_record(path, &target)?;
+        Ok(target)
+    }
+}
+
+#[derive(Debug)]
+pub struct HistoryEntry {
+    pub name: String,
+    pub files: usize,
+    pub operations: usize,
+    pub restored: bool,
+    pub created_ns: u128,
+}
+
+fn program_dir() -> io::Result<PathBuf> {
+    fs::canonicalize(std::env::current_exe()?)?.parent().map(Path::to_owned)
+        .ok_or_else(|| invalid("Missing executable parent"))
+}
+
+/// Read history without creating any files or directories. Invalid/unknown
+/// records are not silently removed; report the error for manual inspection.
+pub fn history() -> io::Result<Vec<HistoryEntry>> {
+    list_history(&program_dir()?.join("data/history"))
+}
+
+fn list_history(folder: &Path) -> io::Result<Vec<HistoryEntry>> {
+    let entries = match fs::read_dir(folder) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
+    reject_reparse_ancestors(folder)?;
+    let mut result = Vec::new();
+    for entry in entries {
+        let path = entry?.path();
+        let state = owned_record(&path)?;
+        if !(state.complete || state.restored) { return Err(invalid("Unresolved history record")); }
+        let name = path.file_name().and_then(|s| s.to_str()).ok_or_else(|| invalid("Invalid history name"))?.to_owned();
+        let created_ns = name.trim_end_matches(".jsonl").rsplit_once('-')
+            .and_then(|(_, n)| n.parse().ok()).ok_or_else(|| invalid("Invalid job timestamp"))?;
+        let files = state.steps.iter().map(|s| (s.file_volume, s.file_id)).collect::<HashSet<_>>().len();
+        result.push(HistoryEntry { name, files, operations: state.steps.len(), restored: state.restored, created_ns });
+    }
+    result.sort_by(|a,b| b.created_ns.cmp(&a.created_ns).then_with(|| a.name.cmp(&b.name)));
+    Ok(result)
+}
+
+/// Prune only strictly validated completed/restored app records, never
+/// recovery files. Call with the user-selected limit after archival.
+pub fn trim_history(limit: usize) -> io::Result<usize> {
+    let storage = Storage::open(&program_dir()?)?;
+    trim(&storage, limit)
+}
+
+fn trim(storage: &Storage, limit: usize) -> io::Result<usize> {
+    if !(1..=1000).contains(&limit) { return Err(invalid("Invalid history limit")); }
+    let entries = list_history(&storage.history)?;
+    let mut removed = 0;
+    for entry in entries.into_iter().skip(limit) {
+        let path = storage.history.join(entry.name);
+        let state = owned_record(&path)?;
+        if !(state.complete || state.restored) || state.pending_intent {
+            return Err(invalid("History record changed"));
+        }
+        // Only app-owned completed journal files. No directory deletion.
+        fs::remove_file(path)?;
+        removed += 1;
+    }
+    Ok(removed)
+}
+
+/// Read-only startup scan. Unknown or damaged records block normal jobs.
+pub fn recovery_pending() -> io::Result<Vec<String>> {
+    pending_names(&program_dir()?.join("data/recovery"))
+}
+
+fn pending_names(folder: &Path) -> io::Result<Vec<String>> {
+    let entries = match fs::read_dir(folder) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
+    reject_reparse_ancestors(folder)?;
+    let mut names = Vec::new();
+    for entry in entries {
+        let path = entry?.path();
+        let _ = owned_record(&path)?;
+        names.push(path.file_name().and_then(|n| n.to_str()).ok_or_else(|| invalid("Invalid record name"))?.to_owned());
+    }
+    names.sort();
+    Ok(names)
+}
+
+pub struct RestoreReview {
+    name: String,
+    from_history: bool,
+    state: State,
+    pending_applied: bool,
+    effective: usize,
+    changed: usize,
+}
+impl RestoreReview {
+    pub fn changed_files(&self) -> usize { self.changed }
+    pub fn operations(&self) -> usize { self.effective }
+}
+
+/// Reconcile the pending step and validate every expected current location.
+/// Simulate the exact reverse order against full directory snapshots, rather
+/// than generating a different series of temporary names on restart.
+fn review_reverse(state: &State) -> io::Result<(bool, usize, usize)> {
+    if state.restored { return Err(invalid("Job already restored")); }
+    let pending_applied = match inspect_pending(state)? {
+        PendingLocation::AtTarget => true,
+        PendingLocation::StillAtSource | PendingLocation::NoPendingIntent => false,
+        PendingLocation::Ambiguous => return Err(invalid("Uncertain pending operation")),
+    };
+    let effective = if state.rolling_back {
+        state.applied.checked_sub(usize::from(pending_applied))
+    } else {
+        state.applied.checked_add(usize::from(pending_applied))
+    }.ok_or_else(|| invalid("Invalid recovery index"))?;
+    let locations = state.locations(pending_applied)?;
+    let mut snapshots = BTreeMap::<PathBuf, HashSet<String>>::new();
+    let mut changed = 0;
+    for location in locations {
+        let r = &location.original;
+        let path = directory_path(r);
+        let dir = checked_directory(&path, &dir_identity(r))?;
+        if dir.open_source(&location.current, true)?.stamp()? != recorded_stamp(r) {
+            return Err(invalid("File changed since original job"));
+        }
+        if location.current != r.source { changed += 1; }
+        if !snapshots.contains_key(&path) {
+            let names = snapshot(&path)?;
+            let set: HashSet<_> = names.iter().map(|n| key(n)).collect();
+            if set.len() != names.len() { return Err(invalid("Ambiguous directory namespace")); }
+            snapshots.insert(path, set);
+        }
+    }
+    for r in state.steps[..effective].iter().rev() {
+        let names = snapshots.get_mut(&directory_path(r)).ok_or_else(|| invalid("Missing directory snapshot"))?;
+        if !names.remove(&key(&r.target)) || !names.insert(key(&r.source)) {
+            return Err(invalid("Reverse plan blocked by an occupied name"));
+        }
+    }
+    Ok((pending_applied, effective, changed))
+}
+
+pub fn review_restore(name: &str, from_history: bool) -> io::Result<RestoreReview> {
+    review_at(&program_dir()?, name, from_history)
+}
+
+fn review_at(program: &Path, name: &str, from_history: bool) -> io::Result<RestoreReview> {
+    if !job_name(name) { return Err(invalid("Invalid journal name")); }
+    let folder = if from_history { "data/history" } else { "data/recovery" };
+    let state = owned_record(&program.join(folder).join(name))?;
+    if from_history && !state.complete { return Err(invalid("History entry not undoable")); }
+    let (pending_applied, effective, changed) = review_reverse(&state)?;
+    Ok(RestoreReview { name: name.into(), from_history, state, pending_applied, effective, changed })
+}
+
+/// Consume an explicitly confirmed frozen review. The same journal tracks
+/// both forward and reverse operations, including a second interruption.
+pub fn restore(
+    review: RestoreReview, cancel: &AtomicBool, progress: impl FnMut(usize, usize)
+) -> io::Result<Outcome> {
+    restore_at(&program_dir()?, review, cancel, progress)
+}
+
+fn restore_at(
+    program: &Path, review: RestoreReview, cancel: &AtomicBool,
+    mut progress: impl FnMut(usize, usize)
+) -> io::Result<Outcome> {
+    let storage = Storage::open(program)?;
+    let pending = pending_names(&storage.recovery)?;
+    if review.from_history {
+        storage.require_idle()?;
+    } else if pending.len() != 1 || pending.first() != Some(&review.name) {
+        return Err(invalid("Other unresolved recovery records exist"));
+    }
+    let protected = key(&fs::canonicalize(program)?.join("data").to_string_lossy());
+    if review.state.steps.iter().any(|r| directory_path(r).ancestors()
+        .any(|p| key(&p.to_string_lossy()) == protected)) {
+        return Err(invalid("Application storage cannot be renamed"));
+    }
+    let fresh = review_at(program, &review.name, review.from_history)?;
+    if fresh.state != review.state || fresh.pending_applied != review.pending_applied
+        || fresh.effective != review.effective {
+        return Err(invalid("Recovery changed; confirm again"));
+    }
+    let path = storage.recovery.join(&review.name);
+    if review.from_history {
+        move_record(&storage.history.join(&review.name), &path)?;
+    }
+    let mut j = Journal::reopen(&path, &review.state)?;
+    // A previous reverse intent not yet applied is reused; if the native
+    // action already happened, persist its confirmed effect first.
+    if !j.state().rolling_back {
+        j.rollback(review.effective)?;
+    } else if j.state().pending_intent && review.pending_applied {
+        let index = j.state().applied - 1;
+        j.undo_applied(index)?;
+    }
+    let total = j.state().applied;
+    while j.state().applied > 0 {
+        if cancel.load(Ordering::Acquire) {
+            return Ok(Outcome::Cancelled { journal: path, applied: total - j.state().applied });
+        }
+        let index = j.state().applied - 1;
+        let r = j.state().steps[index].clone();
+        let result = (|| -> io::Result<()> {
+            let dir = checked_directory(&directory_path(&r), &dir_identity(&r))?;
+            let source = dir.open_source(&r.target, true)?;
+            if source.stamp()? != recorded_stamp(&r) {
+                return Err(invalid("File changed before reverse operation"));
+            }
+            if !j.state().pending_intent { j.undo_intent(index)?; }
+            source.rename_no_replace(&dir, &file_identity(&r), &r.source)?;
+            source.verify_location(&dir, &r.source)?;
+            if source.stamp()? != recorded_stamp(&r) {
+                return Err(invalid("File changed during reverse operation"));
+            }
+            j.undo_applied(index)
+        })();
+        if let Err(e) = result {
+            return Ok(Outcome::Stopped { journal: path, applied: total - j.state().applied, reason: e.to_string() });
+        }
+        progress(total - j.state().applied, total);
+    }
+    // Final identity verification before marking the original job restored.
+    for location in j.state().locations(false)? {
+        let r = location.original;
+        let dir = checked_directory(&directory_path(&r), &dir_identity(&r))?;
+        if dir.open_source(&r.source, false)?.stamp()? != recorded_stamp(&r) {
+            return Ok(Outcome::Stopped { journal: path, applied: total, reason: "Restored file changed".into() });
+        }
+    }
+    j.restored()?;
+    drop(j);
+    let archived = storage.archive(&path)?;
+    Ok(Outcome::Completed { journal: archived, operations: total })
+}
+
+/// A crash after completion but before moving app metadata must not require
+/// a user-file mutation. Only terminal records are eligible.
+pub fn archive_terminal(name: &str) -> io::Result<PathBuf> {
+    if !job_name(name) { return Err(invalid("Invalid journal name")); }
+    let storage = Storage::open(&program_dir()?)?;
+    storage.archive(&storage.recovery.join(name))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -388,7 +704,16 @@ mod tests {
         assert_eq!(inverse.operations(), 3);
         assert_eq!(fs::read(files.join("a.txt")).unwrap(), b"b");
         assert_eq!(fs::read(files.join("b.txt")).unwrap(), b"a");
+        assert_eq!(list_history(&root.join("data/history")).unwrap().len(), 1);
+        let name = journal.file_name().unwrap().to_str().unwrap();
+        let review = review_at(&root, name, true).unwrap();
+        let restored = restore_at(&root, review, &AtomicBool::new(false), |_,_| {}).unwrap();
+        let Outcome::Completed { journal, .. } = restored else { panic!("Undo failed: {restored:?}"); };
+        assert!(crate::recovery::inspect(&journal).unwrap().restored);
+        assert_eq!(fs::read(files.join("a.txt")).unwrap(), b"a");
+        assert_eq!(fs::read(files.join("b.txt")).unwrap(), b"b");
         fs::remove_file(journal).unwrap();
+        fs::remove_dir(root.join("data/history")).unwrap();
         fs::remove_file(root.join("data/execution.lock")).unwrap();
         fs::remove_dir(root.join("data/recovery")).unwrap();
         fs::remove_dir(root.join("data")).unwrap();
