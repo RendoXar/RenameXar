@@ -1,7 +1,7 @@
 //! Single canonical workspace with immutable confirmation and worker execution.
 //! Windows integration must pass the combined native acceptance before delivery.
 use crate::{FileRow, MainWindow, RuleRow};
-use renamexar::{files::{ImportReport, Job, Numbering}, rules::{Entry, Rule}};
+use renamexar::{files::{ImportReport, Job, Numbering, SortBy}, rules::{Entry, Rule}};
 use renamexar::settings::{self, Profile, Settings};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use slint::winit_030::{winit, EventResult, WinitWindowAccessor};
@@ -12,9 +12,12 @@ fn model<T: Clone + 'static>(rows: Vec<T>) -> ModelRc<T> { ModelRc::new(VecModel
 
 #[cfg(windows)]
 struct PendingDialog {
+    purpose: PickPurpose,
     request: crate::native_dialog::Request,
     receiver: mpsc::Receiver<crate::native_dialog::Selection>,
 }
+#[cfg(windows)]
+enum PickPurpose { Files, Folder, ProfileImport, ProfileExport(Profile) }
 type Imported = (Job, ImportReport);
 
 #[cfg(windows)]
@@ -95,6 +98,7 @@ impl Controller {
             }};
         }
         bind!(on_pick, |files| pick(files));
+        bind!(on_sort_files, |field,desc| sort_files(field,desc));
         #[cfg(windows)]
         bind!(on_dialog_finished, || dialog_finished());
         bind!(on_import_finished, || import_finished());
@@ -194,9 +198,18 @@ impl Controller {
 
     #[cfg(windows)]
     fn pick(&mut self, files: bool) {
+        if !self.editable() {return;}
+        self.pick_native(if files {PickPurpose::Files} else {PickPurpose::Folder});
+    }
+    #[cfg(windows)]
+    fn pick_native(&mut self,purpose:PickPurpose) {
         use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-        if !self.editable() || self.pending.is_some() { return; }
         let Some(ui) = self.ui.upgrade() else { return; };
+        if ui.get_busy() || self.pending.is_some() {return;}
+        let kind=match &purpose {
+            PickPurpose::Files=>"files",PickPurpose::Folder=>"folder",
+            PickPurpose::ProfileImport=>"profile-import",PickPurpose::ProfileExport(_)=>"profile-export",
+        };
         let owner = ui.window().with_winit_window(|window| match window.window_handle().ok()?.as_raw() {
             RawWindowHandle::Win32(handle) => Some(handle.hwnd), _ => None,
         }).flatten();
@@ -205,11 +218,11 @@ impl Controller {
         };
         let (tx, receiver) = mpsc::channel();
         let weak = self.ui.clone();
-        match crate::native_dialog::Request::start(owner,self.english(),files,move |r| {
+        match crate::native_dialog::Request::start(owner,self.english(),kind,move |r| {
             let _ = tx.send(r);
             let _ = weak.upgrade_in_event_loop(|ui| ui.invoke_dialog_finished());
         }) {
-            Ok(request) => { self.pending = Some(PendingDialog {request,receiver}); ui.set_busy(true); }
+            Ok(request) => { self.pending = Some(PendingDialog {purpose,request,receiver}); ui.set_busy(true); }
             Err(error) => self.status(error),
         }
     }
@@ -227,7 +240,11 @@ impl Controller {
         drop(p.request);
         if let Some(ui) = self.ui.upgrade() {ui.set_busy(false);}
         match result {
-            Ok(Ok(paths)) => self.start_import(paths),
+            Ok(Ok(paths)) => match p.purpose {
+                PickPurpose::Files | PickPurpose::Folder => self.start_import(paths),
+                PickPurpose::ProfileImport => if let Some(path)=paths.first(){self.import_profile(path);},
+                PickPurpose::ProfileExport(profile) => if let Some(path)=paths.first(){self.export_profile(path,&profile);},
+            },
             Ok(Err(e)) => self.status(e),
             Err(e) => self.status(e.to_string()),
         }
@@ -294,6 +311,11 @@ impl Controller {
         }
         self.refresh();
     }
+    fn sort_files(&mut self,field:i32,descending:bool){
+        if !self.editable(){return;}
+        let field=match field{0=>SortBy::Name,1=>SortBy::Extension,2=>SortBy::Size,3=>SortBy::Created,4=>SortBy::Modified,_=>return};
+        self.job.sort(field,descending);self.refresh();
+    }
     fn filter(&mut self, value: SharedString) {
         if self.editable() { self.job.set_filter(Some(value.as_str())); self.refresh(); }
     }
@@ -306,6 +328,7 @@ impl Controller {
     }
     fn save_prefs(&mut self, next: Settings) -> bool {
         let Some(ui)=self.ui.upgrade() else{return false;};
+        if ui.get_busy(){return false;}
         match settings::save(&next) {
             Ok(())=>{
                 self.prefs=next;
@@ -378,12 +401,51 @@ impl Controller {
                     let mut next=self.prefs.clone();if i>=next.profiles.len(){return Err("Unknown profile".into());}
                     next.profiles.remove(i);if self.save_prefs(next){ui.set_profile_index(0);}
                 }
+                3=>{
+                    if !ui.get_settings_open(){return Err("Open profile settings first".into());}
+                    #[cfg(windows)]
+                    self.pick_native(PickPurpose::ProfileImport);
+                    #[cfg(not(windows))]
+                    if let Some(path)=rfd::FileDialog::new().add_filter("RenameXar JSON",&["json"]).pick_file(){self.import_profile(&path);}
+                }
+                4=>{
+                    if !ui.get_settings_open(){return Err("Open profile settings first".into());}
+                    let i=usize::try_from(index).map_err(|_|"Invalid profile")?.checked_sub(1).ok_or("Select a profile")?;
+                    let p=Settings::samples(en).into_iter().chain(self.prefs.profiles.iter().cloned()).nth(i).ok_or("Unknown profile")?;
+                    #[cfg(windows)]
+                    self.pick_native(PickPurpose::ProfileExport(p));
+                    #[cfg(not(windows))]
+                    if let Some(path)=rfd::FileDialog::new().add_filter("RenameXar JSON",&["json"]).set_file_name("RenameXar-profile.json").save_file(){self.export_profile(&path,&p);}
+                }
                 _=>return Err("Unknown profile action".into()),
             }
             Ok(())
         })();
         if let Err(e)=result {ui.set_settings_message(e.clone().into());self.status(e);}
         self.refresh();
+    }
+    fn import_profile(&mut self,path:&std::path::Path) {
+        let en=self.english();
+        let result=(||->Result<Settings,String>{
+            let profile=settings::import_profile(path).map_err(|e|e.to_string())?;
+            if Settings::samples(false).iter().chain(Settings::samples(true).iter()).chain(self.prefs.profiles.iter())
+                .any(|x|x.name.to_uppercase()==profile.name.to_uppercase()) {
+                return Err(t(en,"Profilname bereits vorhanden","Profile name already exists").into());
+            }
+            let mut next=self.prefs.clone();next.profiles.push(profile);Ok(next)
+        })();
+        match result{
+            Ok(next)=>if self.save_prefs(next){self.refresh();},
+            Err(e)=>if let Some(ui)=self.ui.upgrade(){ui.set_settings_message(e.into());},
+        }
+    }
+    fn export_profile(&self,path:&std::path::Path,profile:&Profile){
+        let en=self.english();
+        let message=match settings::export_profile(path,profile){
+            Ok(())=>t(en,"Profil exportiert","Profile exported").to_owned(),
+            Err(e)=>e.to_string(),
+        };
+        if let Some(ui)=self.ui.upgrade(){ui.set_settings_message(message.into());}
     }
     fn scan_recovery(&mut self) {
         #[cfg(windows)]

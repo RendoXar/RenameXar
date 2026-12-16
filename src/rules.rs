@@ -38,6 +38,9 @@ impl Engine {
     pub fn new(entries: &[Entry]) -> Result<Self, String> {
         let mut compiled = Vec::new();
         for entry in entries.iter().filter(|e| e.enabled) {
+            if serde_json::to_vec(&entry.rule).map_err(|e|e.to_string())?.len() > 32768 {
+                return Err("Rule exceeds supported length".into());
+            }
             compiled.push(match &entry.rule {
                 Rule::Replace { from, .. } | Rule::RemoveText(from) if from.is_empty() => {
                     return Err("Empty search text".into());
@@ -46,6 +49,20 @@ impl Engine {
                     Regex::new(pattern).map_err(|e| e.to_string())?,
                     replacement.clone(),
                 ),
+                Rule::Template(t) => {
+                    let mut rest = t.as_str();
+                    while let Some(i) = rest.find('<') {
+                        if rest[..i].contains('>') { return Err("Unexpected template delimiter".into()); }
+                        rest = &rest[i+1..];
+                        let end = rest.find('>').ok_or("Unclosed template token")?;
+                        if !matches!(&rest[..end], "Name" | "Endung" | "Extension" | "Nummer" | "Number" | "Ordner" | "Folder" | "Erstellt" | "Created" | "Geaendert" | "Geändert" | "Modified") {
+                            return Err("Unknown template token".into());
+                        }
+                        rest = &rest[end+1..];
+                    }
+                    if rest.contains('>') {return Err("Unexpected template delimiter".into());}
+                    Compiled::Plain(entry.rule.clone())
+                }
                 Rule::Number { digits, .. } if !(1..=20).contains(digits) => {
                     return Err("Invalid numbering width".into())
                 }
@@ -65,7 +82,17 @@ impl Engine {
         for rule in &self.0 {
             match rule {
                 Compiled::Regex(r, replacement) => {
-                    stem = r.replace_all(&stem, replacement.as_str()).into_owned();
+                    let mut output = String::new();
+                    let mut previous = 0;
+                    for captures in r.captures_iter(&stem) {
+                        let m = captures.get(0).ok_or("Missing regex match")?;
+                        output.push_str(&stem[previous..m.start()]);
+                        captures.expand(replacement, &mut output);
+                        if output.len() > 32768 { return Err("Generated name too long".into()); }
+                        previous = m.end();
+                    }
+                    output.push_str(&stem[previous..]);
+                    stem = output;
                 }
                 Compiled::Plain(rule) => match rule {
                     Rule::Replace { from, to } if !from.is_empty() => {
@@ -99,13 +126,14 @@ impl Engine {
                     Rule::Template(t) => {
                         // Parse tokens in the template only; never reinterpret substituted filenames.
                         let mut result = String::new();
-                        let mut rest = t.as_str();
+                        let mut rest = t.strip_suffix(".<Endung>").or_else(|| t.strip_suffix(".<Extension>")).unwrap_or(t);
                         while let Some(i) = rest.find('<') {
                             result.push_str(&rest[..i]);
                             rest = &rest[i..];
                             let end = rest.find('>').ok_or("Unclosed template token")?;
                             match &rest[1..end] {
                                 "Name" => result.push_str(base),
+                                "Endung" | "Extension" => result.push_str(extension),
                                 "Nummer" | "Number" => result.push_str(&(context.index.checked_add(1).ok_or("Index overflow")?).to_string()),
                                 "Ordner" | "Folder" if !context.folder.is_empty() => result.push_str(context.folder),
                                 "Erstellt" | "Created" if !context.created.is_empty() => result.push_str(context.created),
@@ -159,6 +187,13 @@ mod tests {
     fn invalid_regex_and_overflow_block() {
         assert!(apply(vec![Rule::Regex { pattern: "[".into(), replacement: "".into() }], "a.txt").is_err());
         assert!(apply(vec![Rule::Number { start: i64::MAX, step: 1, digits: 3 }], "a.txt").is_err());
+    }
+    #[test]
+    fn extension_token_preserves_suffix() {
+        assert_eq!(apply(vec![Rule::Template("<Name>.<Endung>".into())], "a.JPG").unwrap(), "a.JPG");
+        assert_eq!(apply(vec![Rule::Template("<Endung>_<Name>".into())], "a.JPG").unwrap(), "JPG_a.JPG");
+        assert_eq!(apply(vec![Rule::Template("<Name>.<Extension>".into()), Rule::Extension("png".into())], "a.JPG").unwrap(), "a.png");
+        assert!(Engine::new(&[Entry {enabled:true, rule:Rule::Template("<Unknown>".into())}]).is_err());
     }
     #[test]
     fn templates_do_not_reinterpret_values() {

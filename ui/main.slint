@@ -168,6 +168,9 @@ export component MainWindow inherits Window {
 
     callback window-command(int);
     callback pick(bool);
+    callback sort-files(int,bool);
+    in-out property <int> sort-field: 0;
+    in-out property <bool> sort-descending: false;
     callback dialog-finished();
     callback import-finished();
     callback select-file(string, bool);
@@ -228,8 +231,8 @@ export component MainWindow inherits Window {
                 text <=> root.filter-text; enabled: root.editable;
                 edited(value) => { root.filter-changed(value); }
             }
-            Action { label: "A–Z"; width: 44px; enabled: root.editable; clicked => { root.file-command(0); } }
-            Action { label: "Z–A"; width: 44px; enabled: root.editable; clicked => { root.file-command(1); } }
+            ComboBox {model: ["Name",root.english ? "Type" : "Typ",root.english ? "Size" : "Größe",root.english ? "Created" : "Erstellt",root.english ? "Modified" : "Geändert"]; width: 94px; current-index <=> root.sort-field; enabled: root.editable; selected(value) => {root.sort-files(self.current-index,root.sort-descending);}}
+            Action {label: root.sort-descending ? "↓" : "↑"; width: 32px; enabled: root.editable; clicked => {root.sort-descending = !root.sort-descending;root.sort-files(root.sort-field,root.sort-descending);}}
             Action { label: root.english ? "Remove" : "Entfernen"; width: 82px; enabled: root.editable && root.active-file != ""; clicked => { root.file-command(2); } }
             Action { label: root.english ? "Clear" : "Leeren"; width: 62px; enabled: root.editable; clicked => { root.file-command(3); } }
         }
@@ -367,6 +370,8 @@ export component MainWindow inherits Window {
                     HorizontalLayout {
                         Action {label: root.english ? "Load" : "Laden"; width: 90px; enabled: root.profile-index > 0; clicked => {root.profile-command(0,root.profile-index,"");}}
                         Action {label: root.english ? "Delete" : "Löschen"; width: 90px; enabled: root.profile-index > 2; clicked => {root.profile-command(2,root.profile-index,"");}}
+                        Action {label: "Import"; width: 90px; enabled: !root.busy; clicked => {root.profile-command(3,0,"");}}
+                        Action {label: "Export"; width: 90px; enabled: root.profile-index > 0 && !root.busy; clicked => {root.profile-command(4,root.profile-index,"");}}
                         Rectangle {horizontal-stretch: 1;}
                     }
                     Label {text: root.english ? "Save current rule chain as a profile" : "Aktuelle Regelkette als Profil speichern"; height: 24px;}
@@ -389,7 +394,7 @@ export component MainWindow inherits Window {
                     Rectangle {vertical-stretch: 1;}
                 }
                 Label {text: root.settings-message; color: Xar.muted; height: 38px; wrap: word-wrap;}
-                HorizontalLayout { Rectangle {horizontal-stretch: 1;} Action {label: root.english ? "Close" : "Schließen"; width: 90px; clicked => {root.settings-open = false;root.reset-confirm = false;}} }
+                HorizontalLayout { Rectangle {horizontal-stretch: 1;} Action {label: root.english ? "Close" : "Schließen"; width: 90px; enabled: !root.busy; clicked => {root.settings-open = false;root.reset-confirm = false;}} }
             }
         }
     }

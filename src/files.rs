@@ -80,6 +80,9 @@ pub struct ImportReport {
     pub issues: Vec<ImportIssue>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SortBy { Name, Extension, Size, Created, Modified }
+
 #[derive(Default)]
 pub struct Job {
     files: Vec<FileEntry>,
@@ -261,11 +264,22 @@ impl Job {
     }
 
     pub fn sort_natural(&mut self, descending: bool) {
+        self.sort(SortBy::Name, descending);
+    }
+
+    pub fn sort(&mut self, field: SortBy, descending: bool) {
         self.files.sort_by(|a,b| {
-            let order = natural_cmp(
+            let order = match field {
+                SortBy::Name => Ordering::Equal,
+                SortBy::Extension => a.path.extension().unwrap_or_default().to_string_lossy().to_lowercase()
+                    .cmp(&b.path.extension().unwrap_or_default().to_string_lossy().to_lowercase()),
+                SortBy::Size => a.length.cmp(&b.length),
+                SortBy::Created => a.created.cmp(&b.created),
+                SortBy::Modified => a.modified.cmp(&b.modified),
+            }.then_with(|| natural_cmp(
                 &a.path.file_name().unwrap_or_default().to_string_lossy(),
                 &b.path.file_name().unwrap_or_default().to_string_lossy(),
-            ).then_with(|| a.path.cmp(&b.path));
+            ).then_with(|| a.path.cmp(&b.path)));
             if descending { order.reverse() } else { order }
         });
     }

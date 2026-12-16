@@ -124,9 +124,11 @@ pub fn helper_mode() {
             .next()
             .and_then(|v| v.to_str()?.parse::<u32>().ok())
             .ok_or("Missing dialog owner process")?;
-        let files = match args.next().and_then(|v| v.into_string().ok()).as_deref() {
-            Some("files") => true,
-            Some("folder") => false,
+        let kind = match args.next().and_then(|v| v.into_string().ok()).as_deref() {
+            Some("files") => "files",
+            Some("folder") => "folder",
+            Some("profile-import") => "profile-import",
+            Some("profile-export") => "profile-export",
             _ => return Err("Invalid dialog kind".into()),
         };
         let _english = match args.next().and_then(|v| v.into_string().ok()).as_deref() {
@@ -146,11 +148,12 @@ pub fn helper_mode() {
         }
         let owner = Owner(owner);
         let picker = rfd::FileDialog::new().set_parent(&owner);
-        let paths = if files {
-            picker.pick_files()
-                .unwrap_or_default()
-        } else {
-            picker.pick_folder().into_iter().collect()
+        let paths = match kind {
+            "files" => picker.pick_files().unwrap_or_default(),
+            "folder" => picker.pick_folder().into_iter().collect(),
+            "profile-import" => picker.add_filter("RenameXar JSON", &["json"]).pick_file().into_iter().collect(),
+            "profile-export" => picker.add_filter("RenameXar JSON", &["json"]).set_file_name("RenameXar-profile.json").save_file().into_iter().collect(),
+            _ => return Err("Invalid dialog kind".into()),
         };
         let bytes = encode(&paths)?;
         let mut out = std::io::stdout().lock();
@@ -204,7 +207,7 @@ impl Request {
     pub fn start(
         owner: NonZeroIsize,
         english: bool,
-        files: bool,
+        kind: &'static str,
         complete: impl FnOnce(Selection) + Send + 'static,
     ) -> Result<Self, String> {
         let pid = std::process::id();
@@ -216,7 +219,7 @@ impl Request {
             .arg(MODE)
             .arg(owner.get().to_string())
             .arg(pid.to_string())
-            .arg(if files { "files" } else { "folder" })
+            .arg(kind)
             .arg(if english { "en" } else { "de" })
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

@@ -88,6 +88,52 @@ fn decode(path: &Path) -> io::Result<Settings> {
     s.validate()?;
     Ok(s)
 }
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProfileDocument {
+    format: String,
+    schema: u32,
+    profile: Profile,
+}
+pub fn import_profile(path: &Path) -> io::Result<Profile> {
+    let path=std::path::absolute(path)?;
+    regular(&path)?;
+    let mut bytes=Vec::new();
+    fs::File::open(&path)?.take(MAX_BYTES+1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64>MAX_BYTES {return Err(invalid("Profile too large"));}
+    let document:ProfileDocument=serde_json::from_slice(&bytes).map_err(io::Error::other)?;
+    if document.format!="RenameXar.Profile" || document.schema!=1 {return Err(invalid("Unsupported profile format"));}
+    document.profile.validate()?;
+    Ok(document.profile)
+}
+pub fn export_profile(path:&Path,profile:&Profile)->io::Result<()> {
+    profile.validate()?;
+    let path=std::path::absolute(path)?;
+    let name=path.file_name().and_then(|n|n.to_str()).ok_or_else(||invalid("Invalid export name"))?;
+    crate::planner::validate_name(name).map_err(invalid)?;
+    if !name.to_ascii_lowercase().ends_with(".json") {return Err(invalid("Profile export requires .json"));}
+    let parent=path.parent().ok_or_else(||invalid("Missing export directory"))?;
+    #[cfg(windows)]
+    let _directory=crate::platform::Directory::open(parent)?;
+    let parent=fs::canonicalize(parent)?;
+    let protected=program_dir()?.join("data").to_string_lossy().to_uppercase();
+    if parent.ancestors().any(|p|p.to_string_lossy().to_uppercase()==protected){
+        return Err(invalid("Cannot export into application storage"));
+    }
+    let path=parent.join(name);
+    let bytes=serde_json::to_vec_pretty(&ProfileDocument{
+        format:"RenameXar.Profile".into(),schema:1,profile:profile.clone()
+    }).map_err(io::Error::other)?;
+    if bytes.len() as u64>MAX_BYTES{return Err(invalid("Profile too large"));}
+    let mut file=fs::OpenOptions::new().write(true).create_new(true).open(&path)?;
+    file.write_all(&bytes)?;file.sync_all()?;drop(file);
+    let verified=import_profile(&path)?;
+    if serde_json::to_vec(&verified).map_err(io::Error::other)? != serde_json::to_vec(profile).map_err(io::Error::other)? {
+        return Err(invalid("Export verification failed"));
+    }
+    Ok(())
+}
+
 pub fn load() -> io::Result<Settings> { load_at(&program_dir()?) }
 fn load_at(program: &Path) -> io::Result<Settings> {
     let path=program.join("data/settings.json");
@@ -161,6 +207,11 @@ mod tests {
         s.profiles.push(s.profiles[0].clone());
         assert!(save_at(&root,&s).is_err());
         assert_eq!(load_at(&root).unwrap().profiles.len(),2);
+        let exported=root.join("profile.json");
+        export_profile(&exported,&loaded.profiles[0]).unwrap();
+        assert_eq!(import_profile(&exported).unwrap().name,loaded.profiles[0].name);
+        assert!(export_profile(&exported,&loaded.profiles[1]).is_err());
+        fs::remove_file(exported).unwrap();
         fs::remove_file(root.join("data/settings.json")).unwrap();
         fs::remove_dir(root.join("data")).unwrap();fs::remove_dir(root).unwrap();
     }
