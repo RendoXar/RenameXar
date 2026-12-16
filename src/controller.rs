@@ -1890,7 +1890,7 @@ impl Controller {
                         ),
                     };
                     if let Some(warning) = done.retention_warning {
-                        msg.push_str("\n");
+                        msg.push('\n');
                         msg.push_str(&warning);
                     }
                     msg
