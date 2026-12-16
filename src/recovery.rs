@@ -3,8 +3,9 @@
 //! This is the journal layer; filesystem reconciliation and history retention
 //! are deliberately separate from it.
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::fs::{File, OpenOptions};
-use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -55,6 +56,7 @@ pub struct State {
     pub complete: bool,
     pub rolling_back: bool,
     pub restored: bool,
+    chain_hash: Option<[u8; 32]>,
 }
 
 fn invalid(message: &'static str) -> io::Error {
@@ -62,6 +64,11 @@ fn invalid(message: &'static str) -> io::Error {
 }
 
 impl State {
+    /// Legacy schema 3 is readable for diagnosis but not eligible for mutation.
+    pub fn integrity_verified(&self) -> bool {
+        self.chain_hash.is_some()
+    }
+
     fn new(steps: Vec<PlannedStep>) -> io::Result<Self> {
         if steps.is_empty()
             || steps.iter().any(|s| {
@@ -82,6 +89,7 @@ impl State {
             complete: false,
             rolling_back: false,
             restored: false,
+            chain_hash: None,
         })
     }
 
@@ -156,14 +164,100 @@ impl State {
     }
 }
 
+const JOURNAL_SCHEMA: u32 = 4;
+const LEGACY_SCHEMA: u32 = 3;
+const MAX_JOURNAL_BYTES: u64 = 128 * 1024 * 1024;
+const MAX_EVENT_BYTES: usize = 512;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Envelope {
+    previous: [u8; 32],
+    record: Record,
+    checksum: [u8; 32],
+}
+
+#[derive(Serialize)]
+struct EnvelopeRef<'a> {
+    previous: [u8; 32],
+    record: &'a Record,
+    checksum: [u8; 32],
+}
+
+struct HashWriter(Sha256);
+impl Write for HashWriter {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        self.0.update(data);
+        Ok(data.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn digest(previous: [u8; 32], record: &Record) -> io::Result<[u8; 32]> {
+    let mut writer = HashWriter(Sha256::new());
+    serde_json::to_writer(&mut writer, &("RenameXar journal v4", previous, record))
+        .map_err(io::Error::other)?;
+    Ok(writer.0.finalize().into())
+}
+
+struct CappedBuffer {
+    bytes: Vec<u8>,
+    limit: usize,
+}
+
+impl Write for CappedBuffer {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        if data.len() > self.limit.saturating_sub(self.bytes.len()) {
+            return Err(invalid("Recovery record exceeds supported size"));
+        }
+        self.bytes.extend_from_slice(data);
+        Ok(data.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn encode_checked(
+    record: &Record,
+    previous: [u8; 32],
+    limit: usize,
+) -> io::Result<(Vec<u8>, [u8; 32])> {
+    let checksum = digest(previous, record)?;
+    let mut buffer = CappedBuffer {
+        bytes: Vec::new(),
+        limit,
+    };
+    serde_json::to_writer(
+        &mut buffer,
+        &EnvelopeRef {
+            previous,
+            record,
+            checksum,
+        },
+    )
+    .map_err(io::Error::other)?;
+    buffer.write_all(b"\n")?;
+    Ok((buffer.bytes, checksum))
+}
+
+fn verify_envelope(envelope: &Envelope, previous: [u8; 32]) -> io::Result<()> {
+    if envelope.previous != previous
+        || digest(previous, &envelope.record)? != envelope.checksum
+    {
+        return Err(invalid("Recovery record checksum or chain mismatch"));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
 fn encode(record: &Record) -> io::Result<Vec<u8>> {
     let mut bytes = serde_json::to_vec(record).map_err(io::Error::other)?;
     bytes.push(b'\n');
     Ok(bytes)
 }
-
-const JOURNAL_SCHEMA: u32 = 3;
-const MAX_JOURNAL_BYTES: u64 = 128 * 1024 * 1024;
 
 pub struct Journal {
     file: File,
@@ -175,18 +269,24 @@ impl Journal {
     /// Caller supplies a validated app-owned path under data/recovery.
     /// create_new never replaces an existing recovery file.
     pub fn create(path: &Path, steps: Vec<PlannedStep>) -> io::Result<Self> {
-        let state = State::new(steps)?;
-        let bytes = encode(&Record::Plan {
-            schema: JOURNAL_SCHEMA,
-            steps: state.steps.clone(),
-        })?;
-        // Bound the entire record stream before touching user files.
-        let upper_bound = (bytes.len() as u64)
-            .saturating_add((state.steps.len() as u64).saturating_mul(256))
-            .saturating_add(128);
-        if upper_bound > MAX_JOURNAL_BYTES {
-            return Err(invalid("Recovery plan exceeds supported journal size"));
-        }
+        let mut state = State::new(steps)?;
+        // Reserve room for forward and reverse intent/applied events, plus
+        // completion and rollback markers, before allocating the plan line.
+        let reserve = (state.steps.len() as u64)
+            .saturating_mul(4 * MAX_EVENT_BYTES as u64)
+            .saturating_add(3 * MAX_EVENT_BYTES as u64);
+        let budget = MAX_JOURNAL_BYTES
+            .checked_sub(reserve)
+            .ok_or_else(|| invalid("Recovery plan exceeds supported journal size"))?;
+        let (bytes, checksum) = encode_checked(
+            &Record::Plan {
+                schema: JOURNAL_SCHEMA,
+                steps: state.steps.clone(),
+            },
+            [0; 32],
+            budget as usize,
+        )?;
+        state.chain_hash = Some(checksum);
         let mut options = OpenOptions::new();
         options.read(true).write(true).create_new(true);
         #[cfg(windows)]
@@ -224,8 +324,8 @@ impl Journal {
             .custom_flags(0x0020_0000)
             .open(path)?;
         let state = read_state(&mut file)?;
-        if &state != expected {
-            return Err(invalid("Journal changed since review"));
+        if !state.integrity_verified() || &state != expected {
+            return Err(invalid("Journal changed or lacks checksum protection"));
         }
         Ok(Self {
             file,
@@ -242,7 +342,8 @@ impl Journal {
         if self.failed || !self.state.accepts(&record) {
             return Err(invalid("Invalid journal transition or failed storage"));
         }
-        let bytes = encode(&record)?;
+        let previous = self.state.chain_hash.ok_or_else(|| invalid("Unverified journal"))?;
+        let (bytes, checksum) = encode_checked(&record, previous, MAX_EVENT_BYTES)?;
         // After any failed write or sync the on-disk state is uncertain.
         // Never permit another operation through this journal instance.
         if let Err(error) = self
@@ -254,6 +355,7 @@ impl Journal {
             return Err(error);
         }
         self.state.advance(&record);
+        self.state.chain_hash = Some(checksum);
         Ok(())
     }
 
@@ -290,29 +392,67 @@ pub fn inspect(path: &Path) -> io::Result<State> {
     read_state(File::open(path)?)
 }
 
-fn read_state(reader: impl Read) -> io::Result<State> {
-    let mut bytes = Vec::new();
-    reader.take(MAX_JOURNAL_BYTES + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > MAX_JOURNAL_BYTES || !bytes.ends_with(b"\n") {
+fn read_record_line(
+    reader: &mut impl BufRead,
+    line: &mut Vec<u8>,
+    total: &mut u64,
+) -> io::Result<bool> {
+    line.clear();
+    let count = reader.read_until(b'\n', line)?;
+    if count == 0 {
+        return Ok(false);
+    }
+    *total = total.saturating_add(count as u64);
+    if *total > MAX_JOURNAL_BYTES || !line.ends_with(b"\n") {
         return Err(invalid("Oversized or incomplete recovery record"));
     }
-    let text = std::str::from_utf8(&bytes).map_err(io::Error::other)?;
-    let mut records = text
-        .lines()
-        .map(|line| serde_json::from_str::<Record>(line).map_err(io::Error::other));
-    let mut state = match records.next().transpose()? {
-        Some(Record::Plan {
-            schema: JOURNAL_SCHEMA,
-            steps,
-        }) => State::new(steps)?,
-        _ => return Err(invalid("Missing or unsupported recovery plan")),
+    Ok(true)
+}
+
+fn read_state(reader: impl Read) -> io::Result<State> {
+    let mut reader = BufReader::new(reader.take(MAX_JOURNAL_BYTES + 1));
+    let mut line = Vec::new();
+    let mut total = 0u64;
+    if !read_record_line(&mut reader, &mut line, &mut total)? {
+        return Err(invalid("Missing recovery plan"));
+    }
+    let mut state = match serde_json::from_slice::<Envelope>(&line) {
+        Ok(envelope) => {
+            verify_envelope(&envelope, [0; 32])?;
+            let Record::Plan {
+                schema: JOURNAL_SCHEMA,
+                steps,
+            } = envelope.record
+            else {
+                return Err(invalid("Unsupported recovery plan"));
+            };
+            let mut state = State::new(steps)?;
+            state.chain_hash = Some(envelope.checksum);
+            state
+        }
+        Err(_) => {
+            let record = serde_json::from_slice::<Record>(&line).map_err(io::Error::other)?;
+            match record {
+                Record::Plan { schema: LEGACY_SCHEMA, steps } => State::new(steps)?,
+                _ => return Err(invalid("Missing or unsupported recovery plan")),
+            }
+        }
     };
-    for record in records {
-        let record = record?;
+    // Do not retain the potentially large serialized plan while replaying.
+    line = Vec::new();
+    while read_record_line(&mut reader, &mut line, &mut total)? {
+        let (record, next_hash) = if let Some(previous) = state.chain_hash {
+            let envelope: Envelope = serde_json::from_slice(&line).map_err(io::Error::other)?;
+            verify_envelope(&envelope, previous)?;
+            (envelope.record, Some(envelope.checksum))
+        } else {
+            (serde_json::from_slice::<Record>(&line).map_err(io::Error::other)?, None)
+        };
         if !state.accepts(&record) {
             return Err(invalid("Inconsistent recovery record"));
         }
         state.advance(&record);
+        state.chain_hash = next_hash;
     }
     Ok(state)
 }
@@ -361,6 +501,39 @@ mod tests {
         assert!(inspect(&path).unwrap().complete);
         drop(journal);
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn detects_valid_looking_plan_corruption_and_event_changes() {
+        let (path, step) = fixture();
+        let mut journal = Journal::create(&path, vec![step]).unwrap();
+        journal.intent(0).unwrap();
+        journal.applied(0).unwrap();
+        journal.complete().unwrap();
+        drop(journal);
+        assert!(inspect(&path).unwrap().integrity_verified());
+        let original = std::fs::read_to_string(&path).unwrap();
+        assert!(original.contains("a.txt"));
+        let corrupted = original.replacen("a.txt", "c.txt", 1);
+        assert!(read_state(corrupted.as_bytes()).is_err());
+        let lines: Vec<_> = original.lines().collect();
+        let reordered = format!("{}\n{}\n{}\n{}\n", lines[0], lines[2], lines[1], lines[3]);
+        assert!(read_state(reordered.as_bytes()).is_err());
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn legacy_journal_is_readable_without_integrity_claim() {
+        let (_, step) = fixture();
+        let mut bytes = encode(&Record::Plan {
+            schema: LEGACY_SCHEMA,
+            steps: vec![step],
+        })
+        .unwrap();
+        bytes.extend(encode(&Record::Intent { index: 0 }).unwrap());
+        let state = read_state(bytes.as_slice()).unwrap();
+        assert!(state.pending_intent);
+        assert!(!state.integrity_verified());
     }
 
     #[test]

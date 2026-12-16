@@ -1,7 +1,7 @@
 //! Single canonical workspace with immutable confirmation and worker execution.
 //! Windows integration must pass the combined native acceptance before delivery.
 use crate::updater_core::{self, Offer, Package};
-use crate::{FileRow, MainWindow, RuleRow};
+use crate::{FileRow, MainWindow, ReviewRow, RuleRow};
 use renamexar::settings::{self, Profile, Settings};
 use renamexar::{
     files::{ImportReport, Job, Numbering, SortBy},
@@ -45,6 +45,19 @@ enum Checked {
 }
 #[cfg(windows)]
 impl Checked {
+    fn review_rows(&self) -> Result<Vec<ReviewRow>, String> {
+        let pairs = match self {
+            Self::Rename(plan, _) => plan.name_pairs(),
+            Self::Restore(plan) => plan.name_pairs().map_err(|e| e.to_string())?,
+            Self::Archive(_) => Vec::new(),
+        };
+        Ok(pairs.into_iter().map(|p| ReviewRow {
+            directory: p.directory.to_string_lossy().as_ref().into(),
+            source: p.source.into(),
+            target: p.target.into(),
+        }).collect())
+    }
+
     fn counts(&self) -> (usize, usize) {
         match self {
             Self::Rename(p, _) => (p.changed_files(), p.operations()),
@@ -1318,9 +1331,19 @@ impl Controller {
             ui.set_busy(false);
             self.checked = None;
             ui.set_confirm_label("".into());
+            ui.set_review_rows(model(Vec::<ReviewRow>::new()));
+            ui.set_review_detail("".into());
             let en = self.english();
             let msg = match rx.try_recv() {
                 Ok(Ok(checked)) => {
+                    match checked.review_rows() {
+                        Ok(rows) => ui.set_review_rows(model(rows)),
+                        Err(error) => {
+                            ui.set_check_message(error.into());
+                            ui.set_check_open(true);
+                            return;
+                        }
+                    }
                     let (files, steps) = checked.counts();
                     let (label,message)=match &checked {
                         Checked::Rename(..)=>(format!("{} {}",files,t(en,"Dateien umbenennen","files — Rename")),

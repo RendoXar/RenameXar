@@ -102,12 +102,31 @@ pub struct Prepared {
     requests: Vec<RequestedChange>,
 }
 
+/// Exact source/target pair for the explicit confirmation, not a new plan.
+pub struct ReviewPair {
+    pub directory: PathBuf,
+    pub source: String,
+    pub target: String,
+}
+
 impl Prepared {
     pub fn changed_files(&self) -> usize {
         self.changed
     }
     pub fn operations(&self) -> usize {
         self.steps.len()
+    }
+
+    pub fn name_pairs(&self) -> Vec<ReviewPair> {
+        self.requests
+            .iter()
+            .filter(|r| r.captured.source != r.target)
+            .map(|r| ReviewPair {
+                directory: r.captured.directory.clone(),
+                source: r.captured.source.clone(),
+                target: r.target.clone(),
+            })
+            .collect()
     }
 }
 
@@ -625,7 +644,7 @@ impl Storage {
             return Err(invalid("Not a recovery record"));
         }
         let state = owned_record(path)?;
-        if !(state.complete || state.restored) || state.pending_intent {
+        if !state.integrity_verified() || !(state.complete || state.restored) || state.pending_intent {
             return Err(invalid("Unresolved record must remain in recovery"));
         }
         let target = self.history.join(
@@ -721,8 +740,8 @@ fn trim(storage: &Storage, limit: usize) -> io::Result<usize> {
     for entry in entries.into_iter().skip(limit) {
         let path = storage.history.join(entry.name);
         let state = owned_record(&path)?;
-        if !(state.complete || state.restored) || state.pending_intent {
-            return Err(invalid("History record changed"));
+        if !state.integrity_verified() || !(state.complete || state.restored) || state.pending_intent {
+            return Err(invalid("History record changed or is an unverified legacy journal"));
         }
         // Only app-owned completed journal files. No directory deletion.
         fs::remove_file(path)?;
@@ -772,6 +791,18 @@ impl RestoreReview {
     }
     pub fn operations(&self) -> usize {
         self.effective
+    }
+
+    pub fn name_pairs(&self) -> io::Result<Vec<ReviewPair>> {
+        Ok(self.state.locations(self.pending_applied)?
+            .into_iter()
+            .filter(|f| f.current != f.original.source)
+            .map(|f| ReviewPair {
+                directory: directory_path(&f.original),
+                source: f.current,
+                target: f.original.source,
+            })
+            .collect())
     }
 }
 
@@ -844,6 +875,9 @@ fn review_at(program: &Path, name: &str, from_history: bool) -> io::Result<Resto
         "data/recovery"
     };
     let state = owned_record(&program.join(folder).join(name))?;
+    if !state.integrity_verified() {
+        return Err(invalid("Legacy journal: retained for inspection; automatic recovery unavailable"));
+    }
     if from_history && !state.complete {
         return Err(invalid("History entry not undoable"));
     }
@@ -978,7 +1012,7 @@ pub fn recovery_is_terminal(name: &str) -> io::Result<bool> {
         return Err(invalid("Invalid journal name"));
     }
     let state = owned_record(&program_dir()?.join("data/recovery").join(name))?;
-    Ok((state.complete || state.restored) && !state.pending_intent)
+    Ok(state.integrity_verified() && (state.complete || state.restored) && !state.pending_intent)
 }
 
 pub fn archive_terminal(name: &str) -> io::Result<PathBuf> {
@@ -1038,6 +1072,10 @@ mod tests {
         assert_eq!(list_history(&root.join("data/history")).unwrap().len(), 1);
         let name = journal.file_name().unwrap().to_str().unwrap();
         let review = review_at(&root, name, true).unwrap();
+        let pairs = review.name_pairs().unwrap();
+        assert_eq!(pairs.len(), 2);
+        assert!(pairs.iter().any(|p| p.source == "b.txt" && p.target == "a.txt"));
+        assert!(pairs.iter().any(|p| p.source == "a.txt" && p.target == "b.txt"));
         let restored = restore_at(&root, review, &AtomicBool::new(false), |_, _| {}).unwrap();
         let Outcome::Completed { journal, .. } = restored else {
             panic!("Undo failed: {restored:?}");

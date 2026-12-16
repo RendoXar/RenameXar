@@ -449,7 +449,7 @@ mod tests {
             replacement: replacement.into(),
         };
         assert_eq!(
-            apply(vec![rule("$1-${first}-${2}-$")], "a.txt").unwrap(),
+            apply(vec![rule("$1-${first}-${2}-$$")], "a.txt").unwrap(),
             "a-a--$.txt"
         );
         assert!(apply(vec![rule("$3")], "a.txt").is_err());

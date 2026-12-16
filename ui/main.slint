@@ -2,6 +2,7 @@ import { ListView, ScrollView, ComboBox, LineEdit } from "std-widgets.slint";
 
 export struct FileRow { id: string, original: string, proposed: string, selected: bool, invalid: bool, changed: bool }
 export struct RuleRow { label: string, enabled: bool }
+export struct ReviewRow { directory: string, source: string, target: string }
 
 global Xar {
     out property <color> window: #11171c;
@@ -142,6 +143,8 @@ export component MainWindow inherits Window {
     in property <string> summary: "";
     in property <string> status: "";
     in property <string> check-message: "";
+    in property <[ReviewRow]> review-rows;
+    in-out property <string> review-detail: "";
     in-out property <bool> check-open: false;
     in-out property <bool> settings-open: false;
     in-out property <bool> history-open: false;
@@ -459,12 +462,33 @@ export component MainWindow inherits Window {
         width: parent.width; height: parent.height; background: #00000088;
         TouchArea {}
         Rectangle {
-            width: min(520px,parent.width - 40px); height: 200px; background: Xar.panel; border-color: Xar.border; border-width: 1px; border-radius: 6px;
+            width: min(760px,parent.width - 40px); height: root.review-rows.length > 0 ? min(500px,parent.height - 40px) : 200px; background: Xar.panel; border-color: Xar.border; border-width: 1px; border-radius: 6px;
             TouchArea {}
             VerticalLayout {
                 padding: 18px; spacing: 10px;
                 Label {text: root.english ? "Job review" : "Auftragsprüfung"; font-size: 19px; color: Xar.title; height: 28px;}
-                Label {text: root.check-message; wrap: word-wrap; vertical-stretch: 1;}
+                Label {text: root.check-message; wrap: word-wrap; height: root.review-rows.length > 0 ? 62px : self.preferred-height;}
+                if root.review-rows.length > 0: Label {
+                    text: root.english ? "Current name → confirmed name · click for full details" : "Aktueller Name → bestätigter Name · Details per Klick";
+                    color: Xar.muted; font-size: 11px; height: 22px;
+                }
+                if root.review-rows.length > 0: ListView {
+                    vertical-stretch: 1; horizontal-scrollbar-policy: always-off; viewport-width: self.visible-width;
+                    for item in root.review-rows: Action {
+                        label: item.source + " → " + item.target;
+                        horizontal-stretch: 1;
+                        clicked => {root.review-detail = item.directory + "\n" + item.source + "\n→ " + item.target;}
+                    }
+                }
+                if root.review-rows.length > 0: ScrollView {
+                    height: 84px; horizontal-scrollbar-policy: always-off; viewport-width: self.visible-width;
+                    Label {
+                        text: root.review-detail == "" ? (root.english ? "Select a row for full names and folder." : "Zeile für vollständige Namen und Ordner auswählen.") : root.review-detail;
+                        width: parent.width; height: self.preferred-height;
+                        wrap: word-wrap; vertical-alignment: top; color: Xar.muted;
+                    }
+                }
+                if root.review-rows.length == 0: Rectangle {vertical-stretch: 1;}
                 HorizontalLayout {Rectangle {horizontal-stretch: 1;} Action {label: root.english ? "Cancel" : "Abbrechen"; width: 98px; clicked => {root.dismiss-check();}} if root.confirm-label != "": Action {label: root.confirm-label; width: 240px; primary: true; clicked => {root.confirm-checked();}}}
             }
         }
