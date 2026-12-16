@@ -28,6 +28,10 @@ fn file_identity(step: &PlannedStep) -> Identity {
     Identity { volume: step.file_volume, file: step.file_id }
 }
 
+fn recorded_stamp(step: &PlannedStep) -> Stamp {
+    Stamp { id: file_identity(step), size: step.file_size, written: step.file_written, created: step.file_created }
+}
+
 /// Capture when a file enters a job, not silently on confirmation.
 #[derive(Clone, Debug)]
 pub struct Captured {
@@ -137,6 +141,7 @@ pub fn prepare(requests: Vec<RequestedChange>) -> io::Result<Prepared> {
                     directory_id: dir.identity().file,
                     source: step.source, target: step.target,
                     file_volume: stamp.id.volume, file_id: stamp.id.file,
+                    file_size: stamp.size, file_written: stamp.written, file_created: stamp.created,
                 },
                 stamp,
             });
@@ -305,14 +310,52 @@ pub fn inspect_pending(state: &State) -> io::Result<PendingLocation> {
     }
     let r = state.steps.get(state.applied).ok_or_else(|| invalid("Missing pending step"))?;
     let dir = checked_directory(&directory_path(r), &dir_identity(r))?;
-    let id = file_identity(r);
-    let at_source = dir.open_source(&r.source, false).is_ok_and(|s| s.identity() == &id);
-    let at_target = dir.open_source(&r.target, false).is_ok_and(|s| s.identity() == &id);
+    let expected = recorded_stamp(r);
+    let names = snapshot(&directory_path(r))?;
+    // The absence of an exact name must come from enumeration, not an
+    // access-denied / sharing-violation / alias error when opening a file.
+    let at = |name: &str| -> io::Result<bool> {
+        if !names.iter().any(|n| n == name) { return Ok(false); }
+        Ok(dir.open_source(name, false)?.stamp()? == expected)
+    };
+    let at_source = at(&r.source)?;
+    let at_target = at(&r.target)?;
     Ok(match (at_source, at_target) {
         (true, false) => PendingLocation::StillAtSource,
         (false, true) => PendingLocation::AtTarget,
         _ => PendingLocation::Ambiguous,
     })
+}
+
+
+/// Reconstruct and verify every recorded file, including unchanged members of
+/// a partially executed swap. The result is a frozen inverse plan for review.
+/// For an interrupted job normal execute() remains blocked by Storage::open;
+/// recovery must use a dedicated journal-aware continuation, not bypass it.
+pub fn prepare_restore(state: &State) -> io::Result<Option<Prepared>> {
+    let pending_applied = match inspect_pending(state)? {
+        PendingLocation::AtTarget => true,
+        PendingLocation::NoPendingIntent | PendingLocation::StillAtSource => false,
+        PendingLocation::Ambiguous => return Err(invalid("Pending operation cannot be reconciled")),
+    };
+    let mut requests = Vec::new();
+    for location in state.locations(pending_applied)? {
+        let r = &location.original;
+        let directory = directory_path(r);
+        let directory_id = dir_identity(r);
+        let dir = checked_directory(&directory, &directory_id)?;
+        let stamp = recorded_stamp(r);
+        if dir.open_source(&location.current, false)?.stamp()? != stamp {
+            return Err(invalid("Recorded file changed or is no longer at its expected name"));
+        }
+        if location.current == r.source { continue; }
+        requests.push(RequestedChange {
+            captured: Captured { directory, directory_id, source: location.current, stamp },
+            target: r.source.clone(),
+        });
+    }
+    if requests.is_empty() { return Ok(None); }
+    prepare(requests).map(Some)
 }
 
 #[cfg(test)]
@@ -338,7 +381,11 @@ mod tests {
         let Outcome::Completed { journal, operations: 3 } = outcome else {
             panic!("Unexpected outcome: {outcome:?}");
         };
-        assert!(crate::recovery::inspect(&journal).unwrap().complete);
+        let state = crate::recovery::inspect(&journal).unwrap();
+        assert!(state.complete);
+        let inverse = prepare_restore(&state).unwrap().expect("inverse plan");
+        assert_eq!(inverse.changed_files(), 2);
+        assert_eq!(inverse.operations(), 3);
         assert_eq!(fs::read(files.join("a.txt")).unwrap(), b"b");
         assert_eq!(fs::read(files.join("b.txt")).unwrap(), b"a");
         fs::remove_file(journal).unwrap();
