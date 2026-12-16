@@ -1,1 +1,1 @@
-Final verification retry: replace single-character push_str with push as reported by Clippy in run 49927738639. All 53 function tests passed on parent; no other code or dependency changes.
+UI refinement: align header, compact labeled rule editor, stable settings footer, native Xar icon and affix order regression. Locked dependencies unchanged.

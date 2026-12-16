@@ -113,6 +113,7 @@ component ResizeZone inherits TouchArea {
 }
 export component MainWindow inherits Window {
     title: "RenameXar";
+    icon: @image-url("xar-mark.svg");
     background: Xar.window;
     preferred-width: 1120px;
     preferred-height: 760px;
@@ -133,6 +134,8 @@ export component MainWindow inherits Window {
     in property <[RuleRow]> rule-rows;
     in property <[string]> rule-types;
     in property <int> active-rule: -1;
+    in property <int> rule-kind: -1;
+    in property <string> rule-hint: "";
     in property <string> active-file: "";
     in property <string> active-path: "";
     in-out property <string> filter-text: "";
@@ -225,15 +228,18 @@ export component MainWindow inherits Window {
         padding: 12px; spacing: 9px;
         HorizontalLayout {
             height: 44px; spacing: 8px;
-            Image { source: @image-url("xar-mark.svg"); width: 28px; height: 28px; }
-            HorizontalLayout {
-                spacing: 0px;
-                Label { text: "Rename"; color: Xar.title; font-size: 22px; font-weight: 700; }
-                Label { text: "Xar"; color: Xar.cyan; font-size: 22px; font-weight: 700; }
+            Rectangle {
+                width: 28px; height: 44px;
+                Image { source: @image-url("xar-mark.svg"); width: 28px; height: 28px; x: 0px; y: (parent.height - self.height) / 2; }
             }
+            HorizontalLayout {
+                spacing: 0px; height: 44px; horizontal-stretch: 0;
+                Label { text: "Rename"; color: Xar.title; font-size: 22px; font-weight: 700; width: self.preferred-width; height: 44px; }
+                Label { text: "Xar"; color: Xar.cyan; font-size: 22px; font-weight: 700; width: self.preferred-width; height: 44px; }
+            }
+            Label { text: root.product-version + " · " + (root.english ? "Development" : "Entwicklung"); color: Xar.muted; font-size: 11px; width: self.preferred-width; height: 44px; }
             Rectangle {
                 horizontal-stretch: 1;
-                Label { text: root.product-version + " · " + (root.english ? "Development" : "Entwicklung"); color: Xar.muted; font-size: 11px; }
                 TouchArea { pointer-event(event) => { if event.kind == PointerEventKind.down && event.button == PointerEventButton.left { root.window-command(3); } } }
             }
             for glyph[index] in ["−", "□", "×"]: Action {
@@ -346,18 +352,47 @@ export component MainWindow inherits Window {
                 }
             }
         }
-        if !root.collapsed && root.active-rule >= 0: HorizontalLayout {
-            height: 32px; spacing: 6px;
-            if root.label-a != "": Label {text: root.label-a; font-size: 11px; color: Xar.muted;}
-            if root.label-a != "": LineEdit {text <=> root.rule-a; enabled: root.editable; horizontal-stretch: 1; edited(value) => {root.edit-rule(value,root.rule-b,root.rule-c);} }
-            if root.label-b != "": Label {text: root.label-b; font-size: 11px; color: Xar.muted;}
-            if root.label-b != "": LineEdit {text <=> root.rule-b; enabled: root.editable; horizontal-stretch: 1; edited(value) => {root.edit-rule(root.rule-a,value,root.rule-c);} }
-            if root.label-c != "": Label {text: root.label-c; font-size: 11px; color: Xar.muted;}
-            if root.label-c != "": LineEdit {text <=> root.rule-c; enabled: root.editable; width: 54px; edited(value) => {root.edit-rule(root.rule-a,root.rule-b,value);} }
-            Action {label: root.english ? "On/off" : "An/aus"; width: 64px; enabled: root.editable; clicked => {root.rule-command(0);} }
-            Action {label: "←"; width: 32px; enabled: root.editable; clicked => {root.rule-command(1);} }
-            Action {label: "→"; width: 32px; enabled: root.editable; clicked => {root.rule-command(2);} }
-            Action {label: "×"; width: 32px; enabled: root.editable; clicked => {root.rule-command(3);} }
+        if !root.collapsed && root.active-rule >= 0: VerticalLayout {
+            spacing: 4px; vertical-stretch: 0;
+            if root.rule-hint != "": Label {
+                text: root.rule-hint; font-size: 11px; color: Xar.muted; height: 16px; overflow: elide;
+            }
+            HorizontalLayout {
+                height: 52px; spacing: 8px;
+                if root.label-a != "": VerticalLayout {
+                    min-width: 100px;
+                    max-width: root.rule-kind == 4 || root.rule-kind == 5 || root.rule-kind == 11 ? 116px : 10000px;
+                    horizontal-stretch: root.rule-kind == 4 || root.rule-kind == 5 || root.rule-kind == 11 ? 0 : 1;
+                    spacing: 4px;
+                    Label {text: root.label-a; font-size: 11px; color: Xar.muted; height: 16px;}
+                    LineEdit {text <=> root.rule-a; enabled: root.editable; height: 32px; edited(value) => {root.edit-rule(value,root.rule-b,root.rule-c);} }
+                }
+                if root.label-b != "": VerticalLayout {
+                    min-width: 100px;
+                    max-width: root.rule-kind == 5 || root.rule-kind == 11 ? 116px : 10000px;
+                    horizontal-stretch: root.rule-kind == 5 || root.rule-kind == 11 ? 0 : 1;
+                    spacing: 4px;
+                    Label {text: root.label-b; font-size: 11px; color: Xar.muted; height: 16px;}
+                    LineEdit {text <=> root.rule-b; enabled: root.editable; height: 32px; edited(value) => {root.edit-rule(root.rule-a,value,root.rule-c);} }
+                }
+                if root.label-c != "": VerticalLayout {
+                    width: 64px; horizontal-stretch: 0; spacing: 4px;
+                    Label {text: root.label-c; font-size: 11px; color: Xar.muted; height: 16px;}
+                    LineEdit {text <=> root.rule-c; enabled: root.editable; height: 32px; edited(value) => {root.edit-rule(root.rule-a,root.rule-b,value);} }
+                }
+                if root.label-a == "" || root.rule-kind == 5 || root.rule-kind == 11: Rectangle {horizontal-stretch: 1;}
+                VerticalLayout {
+                    spacing: 4px; horizontal-stretch: 0;
+                    Label {text: root.english ? "Rule actions" : "Regelaktionen"; font-size: 11px; color: Xar.muted; height: 16px;}
+                    HorizontalLayout {
+                        height: 32px; spacing: 8px;
+                        Action {label: root.english ? "On/off" : "An/aus"; width: 64px; enabled: root.editable; clicked => {root.rule-command(0);} }
+                        Action {label: "←"; width: 32px; accessibility-name: root.english ? "Move rule earlier" : "Regel nach links"; enabled: root.editable && root.active-rule > 0; clicked => {root.rule-command(1);} }
+                        Action {label: "→"; width: 32px; accessibility-name: root.english ? "Move rule later" : "Regel nach rechts"; enabled: root.editable && root.active-rule + 1 < root.rule-rows.length; clicked => {root.rule-command(2);} }
+                        Action {label: "×"; width: 32px; accessibility-name: root.english ? "Remove rule" : "Regel entfernen"; enabled: root.editable; clicked => {root.rule-command(3);} }
+                    }
+                }
+            }
         }
         if root.rule-error != "": Label { text: root.rule-error; color: Xar.error; height: 20px; overflow: elide; }
         Label {text: root.recovery-blocked ? (root.english ? "Recovery required · open History" : "Wiederherstellung erforderlich · Verlauf öffnen") : (root.preview-pending ? (root.english ? "Calculating current preview…" : "Aktuelle Vorschau wird berechnet…") : root.summary); color: root.recovery-blocked ? Xar.warning : Xar.muted; font-size: 11px; height: 18px; overflow: elide;}
@@ -397,7 +432,7 @@ export component MainWindow inherits Window {
         width: parent.width; height: parent.height; background: #00000088;
         TouchArea {}
         Rectangle {
-            width: min(590px,parent.width - 40px); height: min(390px,parent.height - 40px); background: Xar.panel; border-color: Xar.border; border-width: 1px; border-radius: 6px;
+            width: min(590px,parent.width - 40px); height: min(480px,parent.height - 40px); background: Xar.panel; border-color: Xar.border; border-width: 1px; border-radius: 6px;
             TouchArea {}
             VerticalLayout {
                 padding: 18px; spacing: 10px;
@@ -409,62 +444,71 @@ export component MainWindow inherits Window {
                     Action {label: "System"; width: 90px; navigation-tab: true; selected: root.settings-tab == 2; clicked => {root.settings-tab = 2;}}
                     Rectangle {horizontal-stretch: 1;}
                 }
-                if root.settings-tab == 0: VerticalLayout {
-                    spacing: 8px; vertical-stretch: 1;
-                    HorizontalLayout {
-                        height: 32px;
-                        Label {text: root.english ? "Language" : "Sprache"; horizontal-stretch: 1;}
-                        ComboBox {model: ["Deutsch","English"]; width: 160px; current-index: root.english ? 1 : 0; selected(value) => {root.language-changed(self.current-index == 1);} }
+                ScrollView {
+                    vertical-stretch: 1; horizontal-scrollbar-policy: always-off;
+                    viewport-width: self.visible-width;
+                    viewport-height: settings-content.preferred-height;
+                    settings-content := VerticalLayout {
+                        width: parent.width; height: self.preferred-height; spacing: 0px;
+                        if root.settings-tab == 0: VerticalLayout {
+                            spacing: 8px; vertical-stretch: 0;
+                            HorizontalLayout {
+                                height: 32px;
+                                Label {text: root.english ? "Language" : "Sprache"; horizontal-stretch: 1;}
+                                ComboBox {model: ["Deutsch","English"]; width: 160px; current-index: root.english ? 1 : 0; selected(value) => {root.language-changed(self.current-index == 1);} }
+                            }
+                            HorizontalLayout {
+                                height: 32px;
+                                Label {text: root.english ? "Completed jobs retained" : "Abgeschlossene Aufträge"; horizontal-stretch: 1;}
+                                Label {text: (root.english ? "Current: " : "Aktuell: ") + root.history-limit; color: Xar.muted; width: 94px;}
+                                ComboBox {model: [root.english ? "Change..." : "Ändern...","20","50","100"]; width: 130px; current-index: 0; selected(value) => {if self.current-index > 0 {root.history-limit-changed(self.current-index == 3 ? 100 : (self.current-index == 2 ? 50 : 20)); self.current-index = 0;}}}
+                            }
+                            Label {text: root.english ? "Unresolved jobs are never removed." : "Offene Wiederherstellungen werden niemals entfernt."; color: Xar.muted; wrap: word-wrap;}
+                        }
+                        if root.settings-tab == 1: VerticalLayout {
+                            spacing: 8px; vertical-stretch: 0;
+                            ComboBox {model: root.profiles; current-index <=> root.profile-index; height: 32px;}
+                            HorizontalLayout {
+                                Action {label: root.english ? "Load" : "Laden"; width: 90px; enabled: root.profile-index > 0; clicked => {root.profile-command(0,root.profile-index,"");}}
+                                Action {label: root.english ? "Delete" : "Löschen"; width: 90px; enabled: root.profile-index > 2; clicked => {root.profile-command(2,root.profile-index,"");}}
+                                Action {label: "Import"; width: 90px; enabled: !root.busy; clicked => {root.profile-command(3,0,"");}}
+                                Action {label: "Export"; width: 90px; enabled: root.profile-index > 0 && !root.busy; clicked => {root.profile-command(4,root.profile-index,"");}}
+                                Rectangle {horizontal-stretch: 1;}
+                            }
+                            Label {text: root.english ? "Save current rule chain as a profile" : "Aktuelle Regelkette als Profil speichern"; height: 24px;}
+                            HorizontalLayout {
+                                LineEdit {text <=> root.profile-name; placeholder-text: root.english ? "New profile name" : "Neuer Profilname"; horizontal-stretch: 1;}
+                                Action {label: root.english ? "Save" : "Speichern"; width: 94px; clicked => {root.profile-command(1,0,root.profile-name);}}
+                            }
+                            Label {text: root.english ? "Sample profiles are built in. Duplicate names are not overwritten." : "Beispielprofile sind integriert. Gleiche Namen werden nicht überschrieben."; color: Xar.muted; wrap: word-wrap; vertical-stretch: 0;}
+                        }
+                        if root.settings-tab == 2: VerticalLayout {
+                            spacing: 8px; vertical-stretch: 0;
+                            Label {text: root.english ? "Fully portable · data/settings.json" : "Vollständig portabel · data/settings.json"; height: 28px;}
+                            XarCheckBox {text: root.english ? "Check for updates at startup" : "Beim Start nach Updates suchen"; checked <=> root.update-auto; enabled: !root.busy; toggled => {root.update-automatic(self.checked);}}
+                            Label {text: root.update-message; color: root.update-phase == 6 ? Xar.error : Xar.muted; height: 28px; overflow: elide;}
+                            HorizontalLayout {
+                                height: 32px; spacing: 6px;
+                                Action {label: root.english ? "Check" : "Prüfen"; width: 92px; enabled: !root.busy && root.update-phase != 1 && root.update-phase != 4 && root.update-phase != 5; clicked => {root.update-check();}}
+                                Action {label: "Download"; width: 100px; enabled: !root.busy && root.update-phase == 3; clicked => {root.update-download();}}
+                                Action {label: root.english ? "Install" : "Installieren"; width: 100px; enabled: !root.busy && root.update-phase == 5 && root.update-allowed; clicked => {root.install-confirm = true;}}
+                                Action {label: root.english ? "Discard" : "Verwerfen"; width: 90px; enabled: root.update-phase == 5; clicked => {root.update-discard();}}
+                            }
+                            if !root.update-allowed: Label {text: root.english ? "Save needed profiles, remove the rule chain and file list, and resolve recovery before installing." : "Vor Installation benötigte Profile speichern, Regelkette und Arbeitsliste leeren sowie Wiederherstellung klären."; color: Xar.warning; wrap: word-wrap; height: self.preferred-height;}
+                            if !root.reset-confirm: Action {label: root.english ? "Reset preferences" : "Einstellungen zurücksetzen"; width: 220px; clicked => {root.reset-confirm = true;}}
+                            if root.reset-confirm: Label {text: root.english ? "Reset preferences and saved profiles? Damaged settings are backed up. History and recovery are preserved." : "Einstellungen und gespeicherte Profile zurücksetzen? Defekte Einstellungen werden gesichert. Verlauf und Wiederherstellung bleiben erhalten."; wrap: word-wrap; vertical-stretch: 0;}
+                            if root.reset-confirm: HorizontalLayout {
+                                Action {label: root.english ? "Cancel" : "Abbrechen"; width: 94px; clicked => {root.reset-confirm = false;}}
+                                Action {label: root.english ? "Confirm reset" : "Reset bestätigen"; width: 156px; clicked => {root.reset-settings();root.reset-confirm = false;}}
+                            }
+                        }
                     }
-                    HorizontalLayout {
-                        height: 32px;
-                        Label {text: root.english ? "Completed jobs retained" : "Abgeschlossene Aufträge"; horizontal-stretch: 1;}
-                        Label {text: (root.english ? "Current: " : "Aktuell: ") + root.history-limit; color: Xar.muted; width: 94px;}
-                        ComboBox {model: [root.english ? "Change..." : "Ändern...","20","50","100"]; width: 130px; current-index: 0; selected(value) => {if self.current-index > 0 {root.history-limit-changed(self.current-index == 3 ? 100 : (self.current-index == 2 ? 50 : 20)); self.current-index = 0;}}}
-                    }
-                    Label {text: root.english ? "Unresolved jobs are never removed." : "Offene Wiederherstellungen werden niemals entfernt."; color: Xar.muted; wrap: word-wrap;}
-                    Rectangle {vertical-stretch: 1;}
                 }
-                if root.settings-tab == 1: VerticalLayout {
-                    spacing: 8px; vertical-stretch: 1;
-                    ComboBox {model: root.profiles; current-index <=> root.profile-index; height: 32px;}
-                    HorizontalLayout {
-                        Action {label: root.english ? "Load" : "Laden"; width: 90px; enabled: root.profile-index > 0; clicked => {root.profile-command(0,root.profile-index,"");}}
-                        Action {label: root.english ? "Delete" : "Löschen"; width: 90px; enabled: root.profile-index > 2; clicked => {root.profile-command(2,root.profile-index,"");}}
-                        Action {label: "Import"; width: 90px; enabled: !root.busy; clicked => {root.profile-command(3,0,"");}}
-                        Action {label: "Export"; width: 90px; enabled: root.profile-index > 0 && !root.busy; clicked => {root.profile-command(4,root.profile-index,"");}}
-                        Rectangle {horizontal-stretch: 1;}
-                    }
-                    Label {text: root.english ? "Save current rule chain as a profile" : "Aktuelle Regelkette als Profil speichern"; height: 24px;}
-                    HorizontalLayout {
-                        LineEdit {text <=> root.profile-name; placeholder-text: root.english ? "New profile name" : "Neuer Profilname"; horizontal-stretch: 1;}
-                        Action {label: root.english ? "Save" : "Speichern"; width: 94px; clicked => {root.profile-command(1,0,root.profile-name);}}
-                    }
-                    Label {text: root.english ? "Sample profiles are built in. Duplicate names are not overwritten." : "Beispielprofile sind integriert. Gleiche Namen werden nicht überschrieben."; color: Xar.muted; wrap: word-wrap; vertical-stretch: 1;}
+                ScrollView {
+                    height: 42px; horizontal-scrollbar-policy: always-off; viewport-width: self.visible-width;
+                    Label {text: root.settings-message; color: Xar.muted; width: parent.width; height: self.preferred-height; wrap: word-wrap; vertical-alignment: top;}
                 }
-                if root.settings-tab == 2: VerticalLayout {
-                    spacing: 8px; vertical-stretch: 1;
-                    Label {text: root.english ? "Fully portable · data/settings.json" : "Vollständig portabel · data/settings.json"; height: 28px;}
-                    XarCheckBox {text: root.english ? "Check for updates at startup" : "Beim Start nach Updates suchen"; checked <=> root.update-auto; enabled: !root.busy; toggled => {root.update-automatic(self.checked);}}
-                    Label {text: root.update-message; color: root.update-phase == 6 ? Xar.error : Xar.muted; height: 28px; overflow: elide;}
-                    HorizontalLayout {
-                        height: 32px; spacing: 6px;
-                        Action {label: root.english ? "Check" : "Prüfen"; width: 92px; enabled: !root.busy && root.update-phase != 1 && root.update-phase != 4 && root.update-phase != 5; clicked => {root.update-check();}}
-                        Action {label: "Download"; width: 100px; enabled: !root.busy && root.update-phase == 3; clicked => {root.update-download();}}
-                        Action {label: root.english ? "Install" : "Installieren"; width: 100px; enabled: !root.busy && root.update-phase == 5 && root.update-allowed; clicked => {root.install-confirm = true;}}
-                        Action {label: root.english ? "Discard" : "Verwerfen"; width: 90px; enabled: root.update-phase == 5; clicked => {root.update-discard();}}
-                    }
-                    if !root.update-allowed: Label {text: root.english ? "Save needed profiles, remove the rule chain and file list, and resolve recovery before installing." : "Vor Installation benötigte Profile speichern, Regelkette und Arbeitsliste leeren sowie Wiederherstellung klären."; color: Xar.warning; wrap: word-wrap; height: 34px;}
-                    if !root.reset-confirm: Action {label: root.english ? "Reset preferences" : "Einstellungen zurücksetzen"; width: 220px; clicked => {root.reset-confirm = true;}}
-                    if root.reset-confirm: Label {text: root.english ? "Reset preferences and saved profiles? Damaged settings are backed up. History and recovery are preserved." : "Einstellungen und gespeicherte Profile zurücksetzen? Defekte Einstellungen werden gesichert. Verlauf und Wiederherstellung bleiben erhalten."; wrap: word-wrap; vertical-stretch: 1;}
-                    if root.reset-confirm: HorizontalLayout {
-                        Action {label: root.english ? "Cancel" : "Abbrechen"; width: 94px; clicked => {root.reset-confirm = false;}}
-                        Action {label: root.english ? "Confirm reset" : "Reset bestätigen"; width: 156px; clicked => {root.reset-settings();root.reset-confirm = false;}}
-                    }
-                    Rectangle {vertical-stretch: 1;}
-                }
-                Label {text: root.settings-message; color: Xar.muted; height: 38px; wrap: word-wrap;}
-                HorizontalLayout { Rectangle {horizontal-stretch: 1;} Action {label: root.english ? "Close" : "Schließen"; width: 90px; enabled: !root.busy; clicked => {root.settings-open = false;root.reset-confirm = false;root.install-confirm = false;}} }
+                HorizontalLayout { height: 32px; Rectangle {horizontal-stretch: 1;} Action {label: root.english ? "Close" : "Schließen"; width: 90px; enabled: !root.busy; clicked => {root.settings-open = false;root.reset-confirm = false;root.install-confirm = false;}} }
             }
         }
     }

@@ -415,6 +415,34 @@ mod tests {
         assert_eq!(apply(vec![Rule::Lower], "ÄBC.JPG").unwrap(), "äbc.JPG");
     }
     #[test]
+    fn template_order_and_affixes() {
+        assert_eq!(
+            apply(
+                vec![
+                    Rule::Prefix("IMG_".into()),
+                    Rule::Template("Jurassic Pig".into()),
+                    Rule::Suffix("_end".into())
+                ],
+                "a.webp"
+            )
+            .unwrap(),
+            "Jurassic Pig_end.webp"
+        );
+        assert_eq!(
+            apply(
+                vec![
+                    Rule::Template("Jurassic Pig".into()),
+                    Rule::Prefix("IMG_".into()),
+                    Rule::Suffix("_end".into())
+                ],
+                "a.webp"
+            )
+            .unwrap(),
+            "IMG_Jurassic Pig_end.webp"
+        );
+    }
+
+    #[test]
     fn unicode_positions() {
         assert_eq!(
             apply(

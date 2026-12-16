@@ -1471,6 +1471,23 @@ impl Controller {
             .and_then(|i| self.job.rules().get(i))
             .map(|r| editor(&r.rule, en))
             .unwrap_or_default();
+        let selected = self.active_rule.and_then(|i| self.job.rules().get(i));
+        ui.set_rule_kind(selected.map_or(-1, |r| kind(&r.rule)));
+        let hint = if let Some(i) = self.active_rule {
+            let later_template = self.job.rules().iter().skip(i + 1).any(|r| {
+                r.enabled && matches!(r.rule, Rule::Template(_))
+            });
+            if later_template {
+                t(en, "Eine spätere Namensvorlage ersetzt den bisherigen Namen.", "A later template replaces the preceding name.")
+            } else if selected.is_some_and(|r| matches!(r.rule, Rule::Template(_))) {
+                t(en, "Vorlage ersetzt den Namen. Präfix/Suffix danach anwenden.", "Template replaces the name. Apply prefix/suffix afterwards.")
+            } else {
+                ""
+            }
+        } else {
+            ""
+        };
+        ui.set_rule_hint(hint.into());
         ui.set_label_a(labels[0].into());
         ui.set_label_b(labels[1].into());
         ui.set_label_c(labels[2].into());
@@ -2003,9 +2020,15 @@ fn editor(rule: &Rule, en: bool) -> ([&'static str; 3], [String; 3]) {
             ["Regex", t(en, "Ersetzen", "Replace"), ""],
             [pattern.clone(), replacement.clone(), empty()],
         ),
-        Rule::Prefix(s) | Rule::Suffix(s) | Rule::RemoveText(s) => {
-            ([text, "", ""], [s.clone(), empty(), empty()])
-        }
+        Rule::Prefix(s) => (
+            [t(en, "Präfix (Anfang)", "Prefix (beginning)"), "", ""],
+            [s.clone(), empty(), empty()],
+        ),
+        Rule::Suffix(s) => (
+            [t(en, "Suffix (Ende)", "Suffix (end)"), "", ""],
+            [s.clone(), empty(), empty()],
+        ),
+        Rule::RemoveText(s) => ([text, "", ""], [s.clone(), empty(), empty()]),
         Rule::Insert { at, text: s } => {
             ([position, text, ""], [at.to_string(), s.clone(), empty()])
         }
