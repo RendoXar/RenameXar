@@ -1,6 +1,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod controller;
+mod updater_core;
 #[cfg(windows)]
 mod native_dialog;
 
@@ -10,6 +11,7 @@ slint::include_modules!();
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(windows)]
     native_dialog::helper_mode();
+    if updater_core::helper_mode(){return Ok(());}
     #[cfg(windows)]
     let _instance = Instance::acquire()?;
     slint::BackendSelector::new()

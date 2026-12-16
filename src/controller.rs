@@ -1,6 +1,7 @@
 //! Single canonical workspace with immutable confirmation and worker execution.
 //! Windows integration must pass the combined native acceptance before delivery.
 use crate::{FileRow, MainWindow, RuleRow};
+use crate::updater_core::{self,Offer,Package};
 use renamexar::{files::{ImportReport, Job, Numbering, SortBy}, rules::{Entry, Rule}};
 use renamexar::settings::{self, Profile, Settings};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
@@ -52,10 +53,24 @@ struct HistoryChoice {
     actionable: bool,
 }
 
+#[derive(Default)]
+enum UpdateState {
+    #[default] Idle,
+    Checking,
+    Current,
+    Available(Offer),
+    Downloading,
+    Ready(Package),
+    Error(String),
+}
+
 pub struct Controller {
     ui: slint::Weak<MainWindow>,
     job: Job,
     prefs: Settings,
+    update: UpdateState,
+    update_rx: Option<mpsc::Receiver<UpdateState>>,
+    update_started: bool,
     history_details: Vec<String>,
     history_choices: Vec<HistoryChoice>,
     recovery_blocked: bool,
@@ -80,7 +95,7 @@ impl Controller {
         ui.set_history_limit(prefs.history_limit as i32);
         if let Some(e)=load_error {ui.set_settings_message(e.clone().into());ui.set_status(e.into());}
         let state = Rc::new(RefCell::new(Self {
-            ui: ui.as_weak(), job: Job::default(), prefs, history_details: Vec::new(), history_choices: Vec::new(), recovery_blocked: false, active_file: None, active_rule: None,
+            ui: ui.as_weak(), job: Job::default(), prefs, update: UpdateState::Idle, update_rx: None, update_started: false, history_details: Vec::new(), history_choices: Vec::new(), recovery_blocked: false, active_file: None, active_rule: None,
             draft_error: None, importing: None, queued_drops: Vec::new(),
             #[cfg(windows)] pending: None,
             #[cfg(windows)] checking: None,
@@ -126,8 +141,21 @@ impl Controller {
         bind!(on_open_history, || open_history());
         bind!(on_select_history, |index| select_history(index));
         bind!(on_reset_settings, || reset_settings());
+        bind!(on_ui_ready, || ui_ready());
+        bind!(on_update_check, || check_updates());
+        bind!(on_update_download, || download_update());
+        bind!(on_update_finished, || finish_update());
+        bind!(on_update_install, || install_update());
+        bind!(on_update_discard, || discard_update());
+        bind!(on_update_automatic, |value| automatic_update(value));
         let weak = Rc::downgrade(&state);
+        let ready_ui=ui.as_weak();
+        let mut first_redraw=true;
         ui.window().on_winit_window_event(move |_,event| {
+            if first_redraw && matches!(event,winit::event::WindowEvent::RedrawRequested) {
+                first_redraw=false;
+                let _=ready_ui.upgrade_in_event_loop(|ui|ui.invoke_ui_ready());
+            }
             if let (Some(state), winit::event::WindowEvent::DroppedFile(path)) = (weak.upgrade(),event) {
                 let mut s = state.borrow_mut();
                 if s.importing.is_some() {
@@ -140,13 +168,14 @@ impl Controller {
         });
         state.borrow_mut().scan_recovery();
         state.borrow_mut().refresh();
+        state.borrow().render_updates();
         state
     }
 
     pub fn close_requested(&self) -> bool {
         #[cfg(windows)]
         if self.checking.is_some() || self.running.is_some() { return false; }
-        self.importing.is_none()
+        self.importing.is_none() && self.update_rx.is_none()
     }
     fn english(&self) -> bool { self.ui.upgrade().is_some_and(|ui| ui.get_english()) }
     fn editable(&self) -> bool {
@@ -168,6 +197,7 @@ impl Controller {
             p.changes,t(en,"Änderungen","changes"),p.invalid_selected,t(en,"ungültig","invalid")).into());
         ui.set_has_check(p.can_check() && self.draft_error.is_none() && !self.recovery_blocked);
         ui.set_recovery_blocked(self.recovery_blocked);
+        self.render_updates();
         let invalid_draft = self.draft_error.is_some();
         let rows = p.rows.into_iter().filter(|r| r.visible).map(|r| {
             let invalid = r.target.is_err() || (invalid_draft && r.selected);
@@ -446,6 +476,85 @@ impl Controller {
             Err(e)=>e.to_string(),
         };
         if let Some(ui)=self.ui.upgrade(){ui.set_settings_message(message.into());}
+    }
+    fn ui_ready(&mut self){
+        updater_core::acknowledge_start();
+        if self.update_started{return;}
+        self.update_started=true;
+        if self.prefs.check_updates{self.check_updates();}
+    }
+    fn render_updates(&self){
+        let Some(ui)=self.ui.upgrade() else{return;};
+        let en=self.english();
+        let (phase,msg)=match &self.update{
+            UpdateState::Idle=>(0,t(en,"Noch nicht geprüft","Not checked").into()),
+            UpdateState::Checking=>(1,t(en,"Suche läuft …","Checking …").into()),
+            UpdateState::Current=>(2,t(en,"Keine neuere stabile Version","No newer stable version").into()),
+            UpdateState::Available(offer)=>(3,format!("{} {}",t(en,"Verfügbar:","Available:"),offer.tag)),
+            UpdateState::Downloading=>(4,t(en,"Download und Prüfung …","Downloading and verifying …").into()),
+            UpdateState::Ready(package)=>(5,format!("{} {}",t(en,"Geprüft:","Verified:"),package.offer.tag)),
+            UpdateState::Error(e)=>(6,e.clone()),
+        };
+        ui.set_update_phase(phase);ui.set_update_message(msg.into());
+        ui.set_update_auto(self.prefs.check_updates);
+        ui.set_update_allowed(cfg!(windows)&&!self.recovery_blocked&&self.job.files().is_empty());
+    }
+    fn automatic_update(&mut self,value:bool){
+        let mut next=self.prefs.clone();next.check_updates=value;
+        self.save_prefs(next);self.render_updates();
+    }
+    fn run_update(&mut self,phase:UpdateState,task:impl FnOnce()->UpdateState+Send+'static){
+        if self.update_rx.is_some(){return;}
+        let (tx,rx)=mpsc::channel();let weak=self.ui.clone();
+        let spawn=std::thread::Builder::new().name("renamexar-update".into()).spawn(move||{
+            let state=std::panic::catch_unwind(std::panic::AssertUnwindSafe(task))
+                .unwrap_or_else(|_|UpdateState::Error("Update worker stopped".into()));
+            let _=tx.send(state);
+            let _=weak.upgrade_in_event_loop(|ui|ui.invoke_update_finished());
+        });
+        match spawn{
+            Ok(_)=>{self.update_rx=Some(rx);self.update=phase;}
+            Err(e)=>self.update=UpdateState::Error(e.to_string()),
+        }
+        self.render_updates();
+    }
+    fn check_updates(&mut self){
+        let Some(ui)=self.ui.upgrade()else{return;};
+        if ui.get_busy()||self.update_rx.is_some()||matches!(self.update,UpdateState::Ready(_)){return;}
+        self.run_update(UpdateState::Checking,||match updater_core::check(){
+            Ok(Some(offer))=>UpdateState::Available(offer),
+            Ok(None)=>UpdateState::Current,
+            Err(e)=>UpdateState::Error(e.to_string()),
+        });
+    }
+    fn download_update(&mut self){
+        if self.ui.upgrade().is_none_or(|ui|ui.get_busy()){return;}
+        let UpdateState::Available(offer)=&self.update else{return;};
+        let offer=offer.clone();
+        self.run_update(UpdateState::Downloading,move||match updater_core::download(offer){
+            Ok(package)=>UpdateState::Ready(package),Err(e)=>UpdateState::Error(e.to_string()),
+        });
+    }
+    fn finish_update(&mut self){
+        let Some(rx)=self.update_rx.take()else{return;};
+        self.update=rx.try_recv().unwrap_or_else(|e|UpdateState::Error(e.to_string()));
+        self.render_updates();
+    }
+    fn discard_update(&mut self){
+        if self.update_rx.is_none(){self.update=UpdateState::Idle;self.render_updates();}
+    }
+    fn install_update(&mut self){
+        let Some(ui)=self.ui.upgrade()else{return;};
+        if !cfg!(windows)||ui.get_busy()||!ui.get_settings_open()||!self.job.files().is_empty()||self.update_rx.is_some(){return;}
+        self.scan_recovery();
+        if self.recovery_blocked{self.render_updates();return;}
+        let UpdateState::Ready(package)=&self.update else{return;};
+        let result= settings::save(&self.prefs).map_err(|e|e.to_string())
+            .and_then(|_|updater_core::stage(package,self.english()).map_err(|e|e.to_string()));
+        match result{
+            Ok(())=>{let _=slint::quit_event_loop();}
+            Err(e)=>{self.update=UpdateState::Error(e);self.render_updates();}
+        }
     }
     fn scan_recovery(&mut self) {
         #[cfg(windows)]
