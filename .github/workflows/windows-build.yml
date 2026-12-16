@@ -1,0 +1,206 @@
+name: RenameXar Windows verification
+
+# Only deliberate build requests, not ordinary development commits.
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/windows-build.yml'
+      - '.github/build-request.txt'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: renamexar-windows-main
+  cancel-in-progress: false
+
+jobs:
+  lock:
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    outputs:
+      commit: ${{ steps.source.outputs.commit }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - name: Establish locked source
+        id: source
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:CARGO_TERM_COLOR = 'never'
+          rustup show active-toolchain
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (!(Test-Path Cargo.lock)) {
+            cargo generate-lockfile
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            # Initial bootstrap only. Normalize source formatting before
+            # testing the exact resulting commit. No dependency update later.
+            cargo fmt --all
+            if ($LASTEXITCODE -ne 0) {
+              Write-Warning 'Rustfmt reported a source error; retain the generated lockfile for diagnosis.'
+            }
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add -- Cargo.lock
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            git add -- src build.rs
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            git commit -m "build: establish Cargo.lock and initial Rust formatting"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            # A normal non-force push rejects any intervening main change.
+            git push origin HEAD:refs/heads/main
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          cargo metadata --locked --format-version 1 --no-deps | Out-Null
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $commit = git rev-parse HEAD
+          "commit=$commit" >> $env:GITHUB_OUTPUT
+      - name: Upload generated lockfile
+        uses: actions/upload-artifact@v4
+        with:
+          name: RenameXar-Cargo-lock
+          path: Cargo.lock
+          if-no-files-found: error
+          retention-days: 7
+
+  windows:
+    needs: lock
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.lock.outputs.commit }}
+          persist-credentials: false
+      - name: Cargo cache context
+        id: context
+        shell: pwsh
+        run: |
+          $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }
+          "cargo_home=$cargoHome" >> $env:GITHUB_OUTPUT
+          "image=$env:ImageOS-$env:ImageVersion" >> $env:GITHUB_OUTPUT
+          $manifest = (Get-Content -Raw Cargo.toml) -replace '(?m)(^version = ")[^"]+(")', '$1<product-version>$2'
+          $lock = (Get-Content -Raw Cargo.lock) -replace '(?m)(^name = "renamexar"\r?\nversion = ")[^"]+(")', '$1<product-version>$2'
+          $bytes = [Text.Encoding]::UTF8.GetBytes($manifest + $lock)
+          $deps = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant()
+          "dependencies=$deps" >> $env:GITHUB_OUTPUT
+      - name: Restore dependency cache
+        id: cache
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ${{ steps.context.outputs.cargo_home }}/registry
+            target/debug/.fingerprint
+            target/debug/build
+            target/debug/deps
+            target/release/.fingerprint
+            target/release/build
+            target/release/deps
+          key: renamexar-deps-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.context.outputs.image }}-${{ steps.context.outputs.dependencies }}-${{ hashFiles('rust-toolchain.toml', '.cargo/config.toml', '.cargo/config') }}
+          restore-keys: |
+            renamexar-deps-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.context.outputs.image }}-${{ steps.context.outputs.dependencies }}-${{ hashFiles('rust-toolchain.toml', '.cargo/config.toml', '.cargo/config') }}-retry
+      - name: Verify locked software-renderer graph
+        id: graph
+        shell: pwsh
+        run: |
+          rustup show active-toolchain
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo metadata --locked --format-version 1 --no-deps | Out-Null
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $graph = cargo tree --locked -e normal,build --prefix none
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $legacy = $graph | Select-String -Pattern '^(eframe|egui|egui_glow|egui-winit|glow|glutin(-winit)?|femtovg|i-slint-renderer-femtovg|i-slint-renderer-skia|wgpu(-core|-hal)?) v'
+          if ($legacy) { $legacy; throw "Unexpected GPU or legacy UI dependency in active graph" }
+          $graph | Set-Content -Encoding utf8 cargo-graph.txt
+      - name: Check formatting
+        id: fmt
+        continue-on-error: true
+        run: cargo fmt --all -- --check
+      - name: Compile and test
+        id: tests
+        run: cargo test --locked --all-targets
+      - name: Strict Clippy
+        id: clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Require formatting
+        if: steps.fmt.outcome != 'success'
+        shell: pwsh
+        run: throw "Rustfmt check failed; candidate not accepted"
+      - name: Build Windows executable
+        id: build
+        run: cargo build --locked --release
+      - name: Package portable candidate
+        id: package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path dist
+          Copy-Item (Join-Path $env:CARGO_TARGET_DIR 'release/renamexar.exe') dist/RenameXar.exe
+          Copy-Item LICENSE,README.md,README.de.md,Cargo.lock dist/
+          New-Item -ItemType Directory -Path dist/assets
+          Copy-Item assets/readme-banner.svg dist/assets/
+          git rev-parse HEAD | Set-Content -Encoding ascii dist/BUILD-COMMIT.txt
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "([^"]+)"').Matches[0].Groups[1].Value
+          New-Item -ItemType Directory -Path release
+          $zip = "RenameXar-v$version-Windows-x64.zip"
+          $exe = "RenameXar-v$version-Windows-x64.exe"
+          Compress-Archive -Path dist/* -DestinationPath "release/$zip"
+          Copy-Item dist/RenameXar.exe "release/$exe"
+          $zipHash = (Get-FileHash "release/$zip" -Algorithm SHA256).Hash.ToLowerInvariant()
+          $exeHash = (Get-FileHash "release/$exe" -Algorithm SHA256).Hash.ToLowerInvariant()
+          @("$zipHash  $zip", "$exeHash  $exe") | Set-Content -Encoding ascii release/SHA256SUMS.txt
+      - name: Upload portable candidate
+        uses: actions/upload-artifact@v4
+        with:
+          name: RenameXar-Windows-x64
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Upload verified distribution files
+        uses: actions/upload-artifact@v4
+        with:
+          name: RenameXar-release-files
+          path: release/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Record active dependency graph
+        if: ${{ !cancelled() && steps.graph.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: RenameXar-software-graph
+          path: cargo-graph.txt
+          retention-days: 7
+      - name: Prepare dependency-only cache
+        id: clean
+        if: ${{ !cancelled() && steps.graph.outcome == 'success' && steps.cache.outcome == 'success' && steps.cache.outputs.cache-hit != 'true' && (steps.package.outcome == 'success' || steps.cache.outputs.cache-matched-key != format('{0}-retry', steps.cache.outputs.cache-primary-key)) }}
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          cargo clean --locked -p renamexar
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo clean --locked -p renamexar --release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Save dependencies, including after failed application tests
+        if: ${{ !cancelled() && steps.clean.outcome == 'success' }}
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ${{ steps.context.outputs.cargo_home }}/registry
+            target/debug/.fingerprint
+            target/debug/build
+            target/debug/deps
+            target/release/.fingerprint
+            target/release/build
+            target/release/deps
+          key: ${{ steps.package.outcome == 'success' && steps.cache.outputs.cache-primary-key || format('{0}-retry', steps.cache.outputs.cache-primary-key) }}
