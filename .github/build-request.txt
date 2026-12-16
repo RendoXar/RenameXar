@@ -1,1 +1,1 @@
-Combined audit verification: locked source, independent library/application tests, strict Clippy and Rustfmt. Read-only CI, no release.
+Audit verification correction: permit kernel target write access without delete sharing; apply exact runner rustfmt diffs; fix reported Clippy findings. Locked dependencies unchanged.

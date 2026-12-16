@@ -249,9 +249,7 @@ fn encode_checked(
 }
 
 fn verify_envelope(envelope: &Envelope, previous: [u8; 32]) -> io::Result<()> {
-    if envelope.previous != previous
-        || digest(previous, &envelope.record)? != envelope.checksum
-    {
+    if envelope.previous != previous || digest(previous, &envelope.record)? != envelope.checksum {
         return Err(invalid("Recovery record checksum or chain mismatch"));
     }
     Ok(())
@@ -347,7 +345,10 @@ impl Journal {
         if self.failed || !self.state.accepts(&record) {
             return Err(invalid("Invalid journal transition or failed storage"));
         }
-        let previous = self.state.chain_hash.ok_or_else(|| invalid("Unverified journal"))?;
+        let previous = self
+            .state
+            .chain_hash
+            .ok_or_else(|| invalid("Unverified journal"))?;
         let (bytes, checksum) = encode_checked(&record, previous, MAX_EVENT_BYTES)?;
         // After any failed write or sync the on-disk state is uncertain.
         // Never permit another operation through this journal instance.
@@ -438,7 +439,10 @@ pub(crate) fn read_state(reader: impl Read) -> io::Result<State> {
         Err(_) => {
             let record = serde_json::from_slice::<Record>(&line).map_err(io::Error::other)?;
             match record {
-                Record::Plan { schema: LEGACY_SCHEMA, steps } => State::new(steps)?,
+                Record::Plan {
+                    schema: LEGACY_SCHEMA,
+                    steps,
+                } => State::new(steps)?,
                 _ => return Err(invalid("Missing or unsupported recovery plan")),
             }
         }
@@ -451,7 +455,10 @@ pub(crate) fn read_state(reader: impl Read) -> io::Result<State> {
             verify_envelope(&envelope, previous)?;
             (envelope.record, Some(envelope.checksum))
         } else {
-            (serde_json::from_slice::<Record>(&line).map_err(io::Error::other)?, None)
+            (
+                serde_json::from_slice::<Record>(&line).map_err(io::Error::other)?,
+                None,
+            )
         };
         if !state.accepts(&record) {
             return Err(invalid("Inconsistent recovery record"));

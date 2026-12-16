@@ -166,10 +166,16 @@ pub(crate) fn download(offer: Offer) -> Result<Package> {
     Ok(Package { offer, bytes, hash })
 }
 #[cfg(windows)]
-fn metadata_handle(path: &Path, mutate: bool) -> Result<(renamexar::platform::Directory, renamexar::platform::Source)> {
+fn metadata_handle(
+    path: &Path,
+    mutate: bool,
+) -> Result<(renamexar::platform::Directory, renamexar::platform::Source)> {
     let path = std::path::absolute(path)?;
     let dir = renamexar::platform::Directory::open(path.parent().ok_or("Missing update parent")?)?;
-    let name = path.file_name().and_then(|n| n.to_str()).ok_or("Invalid update filename")?;
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or("Invalid update filename")?;
     let source = dir.open_metadata(name, mutate)?;
     Ok((dir, source))
 }
@@ -195,7 +201,9 @@ fn read_bounded(path: &Path, max: u64) -> Result<Vec<u8>> {
     }
     #[cfg(not(windows))]
     {
-        if !regular(path) { return Err("Unsafe update file".into()); }
+        if !regular(path) {
+            return Err("Unsafe update file".into());
+        }
         read_limited(fs::File::open(path)?, max)
     }
 }
@@ -232,11 +240,17 @@ fn move_new(from: &Path, to: &Path, expected: &str) -> Result<()> {
         if sha(&bytes) != expected || source.stamp()? != before {
             return Err(format!("Unexpected source executable: {}", from.display()).into());
         }
-        let name = to.file_name().and_then(|n| n.to_str()).ok_or("Invalid update target")?;
-        let old_name = from.file_name().and_then(|n| n.to_str()).ok_or("Invalid update source")?;
-        let target_dir = renamexar::platform::Directory::open(
-            &std::path::absolute(to.parent().ok_or("Missing target parent")?)?,
-        )?;
+        let name = to
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or("Invalid update target")?;
+        let old_name = from
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or("Invalid update source")?;
+        let target_dir = renamexar::platform::Directory::open(&std::path::absolute(
+            to.parent().ok_or("Missing target parent")?,
+        )?)?;
         source.move_metadata_as(&source_dir, &target_dir, old_name, name)?;
         if source.stamp()? != before {
             return Err("Executable metadata changed during movement".into());
@@ -247,7 +261,9 @@ fn move_new(from: &Path, to: &Path, expected: &str) -> Result<()> {
     #[cfg(not(windows))]
     {
         verify_hash(from, expected)?;
-        if !absent(to) { return Err("Destination occupied".into()); }
+        if !absent(to) {
+            return Err("Destination occupied".into());
+        }
         fs::rename(from, to)?;
         verify_hash(to, expected)?;
     }
@@ -259,7 +275,11 @@ fn stage_remnants(root: &Path) -> Result<Vec<PathBuf>> {
     for entry in fs::read_dir(root)? {
         let entry = entry?;
         let name = entry.file_name();
-        if !name.to_string_lossy().to_ascii_lowercase().starts_with(PREFIX) {
+        if !name
+            .to_string_lossy()
+            .to_ascii_lowercase()
+            .starts_with(PREFIX)
+        {
             continue;
         }
         let kind = entry.file_type()?;
@@ -360,7 +380,15 @@ pub(crate) fn stage(p: &Package, en: bool) -> Result<()> {
     require_no_recovery(root)?;
     let remnants = pending_stage()?;
     if !remnants.is_empty() {
-        return Err(format!("Earlier update staging retained; inspect before updating: {}", remnants.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join("; ")).into());
+        return Err(format!(
+            "Earlier update staging retained; inspect before updating: {}",
+            remnants
+                .iter()
+                .map(|p| p.display().to_string())
+                .collect::<Vec<_>>()
+                .join("; ")
+        )
+        .into());
     }
     let mut parent_lock = PARENT_LOCK.lock().map_err(|_| "Update lock unavailable")?;
     if parent_lock.is_some() {
@@ -403,7 +431,13 @@ pub(crate) fn stage(_: &Package, _: bool) -> Result<()> {
 fn absent(path: &Path) -> bool {
     matches!(fs::symlink_metadata(path),Err(e) if e.kind()==std::io::ErrorKind::NotFound)
 }
-fn swap(target: &Path, new: &Path, backup: &Path, original_hash: &str, update_hash: &str) -> Result<()> {
+fn swap(
+    target: &Path,
+    new: &Path,
+    backup: &Path,
+    original_hash: &str,
+    update_hash: &str,
+) -> Result<()> {
     if !regular(target) || !regular(new) || !absent(backup) {
         return Err("Unsafe update paths".into());
     }
@@ -412,7 +446,13 @@ fn swap(target: &Path, new: &Path, backup: &Path, original_hash: &str, update_ha
     move_new(new, target, update_hash)?;
     Ok(())
 }
-fn restore_previous(target: &Path, new: &Path, backup: &Path, original_hash: &str, update_hash: &str) -> Result<()> {
+fn restore_previous(
+    target: &Path,
+    new: &Path,
+    backup: &Path,
+    original_hash: &str,
+    update_hash: &str,
+) -> Result<()> {
     if !regular(backup) {
         return Err("Recovery executable missing or unsafe".into());
     }
@@ -516,10 +556,24 @@ fn finish(dir: &Path, outcome: &[u8], original_hash: &str) -> Result<()> {
     Ok(())
 }
 #[cfg(windows)]
-fn restart_original(dir: &Path, target: &Path, name: &str, en: bool, reason: &str, original_hash: &str, update_hash: &str) -> Result<()> {
+fn restart_original(
+    dir: &Path,
+    target: &Path,
+    name: &str,
+    en: bool,
+    reason: &str,
+    original_hash: &str,
+    update_hash: &str,
+) -> Result<()> {
     let backup = dir.join("old.exe");
     if !absent(&backup) {
-        restore_previous(target, &dir.join("new.exe"), &backup, original_hash, update_hash)?;
+        restore_previous(
+            target,
+            &dir.join("new.exe"),
+            &backup,
+            original_hash,
+            update_hash,
+        )?;
     }
     if !regular(target) {
         return Err("Original executable unavailable".into());
@@ -836,8 +890,22 @@ mod tests {
         let backup = dir.join("old.exe");
         fs::write(&target, b"previous").unwrap();
         fs::write(&new, b"replacement").unwrap();
-        swap(&target, &new, &backup, &sha(b"previous"), &sha(b"replacement")).unwrap();
-        restore_previous(&target, &new, &backup, &sha(b"previous"), &sha(b"replacement")).unwrap();
+        swap(
+            &target,
+            &new,
+            &backup,
+            &sha(b"previous"),
+            &sha(b"replacement"),
+        )
+        .unwrap();
+        restore_previous(
+            &target,
+            &new,
+            &backup,
+            &sha(b"previous"),
+            &sha(b"replacement"),
+        )
+        .unwrap();
         assert_eq!(fs::read(&target).unwrap(), b"previous");
         assert_eq!(fs::read(&backup).unwrap(), b"previous");
         assert_eq!(fs::read(&new).unwrap(), b"replacement");
@@ -857,7 +925,14 @@ mod tests {
         fs::write(&target, b"replacement").unwrap();
         fs::write(&new, b"unknown").unwrap();
         fs::write(&backup, b"previous").unwrap();
-        assert!(restore_previous(&target, &new, &backup, &sha(b"previous"), &sha(b"replacement")).is_err());
+        assert!(restore_previous(
+            &target,
+            &new,
+            &backup,
+            &sha(b"previous"),
+            &sha(b"replacement")
+        )
+        .is_err());
         assert_eq!(fs::read(&target).unwrap(), b"replacement");
         assert_eq!(fs::read(&backup).unwrap(), b"previous");
         fs::write(dir.join("done"), b"occupied").unwrap();
@@ -873,7 +948,14 @@ mod tests {
         let backup = dir.join("old.exe");
         fs::write(&target, b"foreign").unwrap();
         fs::write(&backup, b"previous").unwrap();
-        assert!(restore_previous(&target, &new, &backup, &sha(b"previous"), &sha(b"replacement")).is_err());
+        assert!(restore_previous(
+            &target,
+            &new,
+            &backup,
+            &sha(b"previous"),
+            &sha(b"replacement")
+        )
+        .is_err());
         assert_eq!(fs::read(&target).unwrap(), b"foreign");
         assert_eq!(fs::read(&backup).unwrap(), b"previous");
         assert!(absent(&new));
@@ -904,7 +986,14 @@ mod tests {
         let backup = dir.join("old.exe");
         fs::write(&backup, b"previous").unwrap();
         fs::write(&new, b"replacement").unwrap();
-        restore_previous(&target, &new, &backup, &sha(b"previous"), &sha(b"replacement")).unwrap();
+        restore_previous(
+            &target,
+            &new,
+            &backup,
+            &sha(b"previous"),
+            &sha(b"replacement"),
+        )
+        .unwrap();
         assert_eq!(fs::read(&target).unwrap(), b"previous");
         assert_eq!(fs::read(&backup).unwrap(), b"previous");
         fs::remove_dir_all(dir).unwrap();

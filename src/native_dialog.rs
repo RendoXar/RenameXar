@@ -323,7 +323,10 @@ mod tests {
             let root = std::env::temp_dir().join(format!(
                 "renamexar-dialog-test-{}-{}",
                 std::process::id(),
-                std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
             ));
             std::fs::create_dir(&root).unwrap();
             let marker = root.join("started");
@@ -354,7 +357,9 @@ mod tests {
             // Prove the intended fixture actually started before testing job closure.
             let started = Instant::now() + Duration::from_secs(10);
             loop {
-                if std::fs::read(&marker).is_ok_and(|bytes| bytes == b"fixture-started") { break; }
+                if std::fs::read(&marker).is_ok_and(|bytes| bytes == b"fixture-started") {
+                    break;
+                }
                 if child.try_wait().unwrap().is_some() || Instant::now() >= started {
                     let _ = child.kill();
                     let _ = child.wait();

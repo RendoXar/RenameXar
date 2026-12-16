@@ -87,7 +87,10 @@ fn compile_replacement(regex: &Regex, mut text: &str) -> Result<Vec<Replacement>
         let reference = if let Some(braced) = rest.strip_prefix('{') {
             braced.split_once('}')
         } else {
-            let count = rest.bytes().take_while(|b| b.is_ascii_alphanumeric() || *b == b'_').count();
+            let count = rest
+                .bytes()
+                .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
+                .count();
             (count > 0).then(|| rest.split_at(count))
         };
         if let Some((name, after)) = reference {
@@ -188,7 +191,9 @@ impl Engine {
         for rule in &self.0 {
             if let Compiled::Plain(Rule::Template(template)) = rule {
                 created |= template.contains("<Erstellt>") || template.contains("<Created>");
-                modified |= template.contains("<Geaendert>") || template.contains("<Geändert>") || template.contains("<Modified>");
+                modified |= template.contains("<Geaendert>")
+                    || template.contains("<Geändert>")
+                    || template.contains("<Modified>");
             }
         }
         (created, modified)
@@ -204,7 +209,10 @@ impl Engine {
         let valid = if extension.is_empty() {
             split_name(target).1.is_empty()
         } else {
-            target.strip_suffix(extension).and_then(|s| s.strip_suffix('.')).is_some_and(|stem| !stem.is_empty())
+            target
+                .strip_suffix(extension)
+                .and_then(|s| s.strip_suffix('.'))
+                .is_some_and(|stem| !stem.is_empty())
         };
         if !valid {
             return Err("Manual name must preserve the effective extension / Einzelname muss die wirksame Endung beibehalten".into());
@@ -308,7 +316,8 @@ impl Engine {
                                 "Endung" | "Extension" => append(&mut result, extension)?,
                                 "Nummer" | "Number" => append(
                                     &mut result,
-                                    &(context.index.checked_add(1).ok_or("Index overflow")?).to_string(),
+                                    &(context.index.checked_add(1).ok_or("Index overflow")?)
+                                        .to_string(),
                                 )?,
                                 "Ordner" | "Folder" if !context.folder.is_empty() => {
                                     append(&mut result, context.folder)?

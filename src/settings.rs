@@ -149,13 +149,19 @@ fn snapshot(path: &Path) -> io::Result<Snapshot> {
     #[cfg(windows)]
     let stamp = {
         let dir = crate::platform::Directory::open(
-            path.parent().ok_or_else(|| invalid("Missing settings parent"))?,
+            path.parent()
+                .ok_or_else(|| invalid("Missing settings parent"))?,
         )?;
-        let name = path.file_name().and_then(|n| n.to_str())
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
             .ok_or_else(|| invalid("Invalid settings filename"))?;
         let source = dir.open_metadata(name, false)?;
         let before = source.stamp()?;
-        source.metadata_reader()?.take(MAX_BYTES + 1).read_to_end(&mut bytes)?;
+        source
+            .metadata_reader()?
+            .take(MAX_BYTES + 1)
+            .read_to_end(&mut bytes)?;
         if source.stamp()? != before {
             return Err(invalid("Settings changed while reading"));
         }
@@ -164,7 +170,9 @@ fn snapshot(path: &Path) -> io::Result<Snapshot> {
     #[cfg(not(windows))]
     {
         regular(path)?;
-        fs::File::open(path)?.take(MAX_BYTES + 1).read_to_end(&mut bytes)?;
+        fs::File::open(path)?
+            .take(MAX_BYTES + 1)
+            .read_to_end(&mut bytes)?;
     }
     if bytes.len() as u64 > MAX_BYTES {
         return Err(invalid("Settings too large"));
@@ -298,9 +306,7 @@ pub fn remnants() -> io::Result<Vec<PathBuf>> {
         let entry = entry?;
         let name = entry.file_name();
         let name = name.to_string_lossy();
-        if name.starts_with(".settings-")
-            && (name.ends_with(".tmp") || name.ends_with(".backup"))
-        {
+        if name.starts_with(".settings-") && (name.ends_with(".tmp") || name.ends_with(".backup")) {
             result.push(entry.path());
         }
     }
@@ -365,11 +371,15 @@ fn save_at_mode(
         None => Some(Settings::default()),
     };
     if let Some(expected) = expected {
-        let actual = previous.as_ref().ok_or_else(|| invalid("Settings need repair"))?;
+        let actual = previous
+            .as_ref()
+            .ok_or_else(|| invalid("Settings need repair"))?;
         if serde_json::to_vec(actual).map_err(io::Error::other)?
             != serde_json::to_vec(expected).map_err(io::Error::other)?
         {
-            return Err(invalid("Settings changed outside RenameXar; reopen before saving"));
+            return Err(invalid(
+                "Settings changed outside RenameXar; reopen before saving",
+            ));
         }
     }
     let nonce = std::time::SystemTime::now()
@@ -388,14 +398,20 @@ fn save_at_mode(
     drop(file);
     let staged = snapshot(&temp)?;
     if staged.bytes != bytes {
-        return Err(invalid(format!("Settings staging mismatch; retained {}", temp.display())));
+        return Err(invalid(format!(
+            "Settings staging mismatch; retained {}",
+            temp.display()
+        )));
     }
     decode_bytes(&staged.bytes)?;
     // Recheck both objects immediately before replacement. ReplaceFileW
     // also retains the displaced object; an external race must not silently
     // discard its bytes.
     if existing_snapshot(&target)? != existing || snapshot(&temp)? != staged {
-        return Err(invalid(format!("Settings changed during save; retained {}", temp.display())));
+        return Err(invalid(format!(
+            "Settings changed during save; retained {}",
+            temp.display()
+        )));
     }
     if fs::symlink_metadata(&backup).is_ok() {
         return Err(invalid("Settings backup destination occupied"));
@@ -403,13 +419,19 @@ fn save_at_mode(
     replace(&temp, &target, existing.as_ref(), &backup)?;
     let verified = snapshot(&target)?;
     if verified.bytes != bytes {
-        return Err(invalid(format!("Settings verification failed; inspect {}", data.display())));
+        return Err(invalid(format!(
+            "Settings verification failed; inspect {}",
+            data.display()
+        )));
     }
     decode_bytes(&verified.bytes)?;
     if let Some(old) = &existing {
         let retained = snapshot(&backup)?;
         if retained.bytes != old.bytes {
-            return Err(invalid(format!("Displaced configuration differed; retained {}", backup.display())));
+            return Err(invalid(format!(
+                "Displaced configuration differed; retained {}",
+                backup.display()
+            )));
         }
         if repair && previous.is_none() {
             return Ok(Some(backup));
@@ -417,13 +439,21 @@ fn save_at_mode(
         #[cfg(windows)]
         {
             // Validate and remove the backup on the very same handle.
-            let name = backup.file_name().and_then(|n| n.to_str())
+            let name = backup
+                .file_name()
+                .and_then(|n| n.to_str())
                 .ok_or_else(|| invalid("Invalid settings backup name"))?;
             let source = directory.open_metadata(name, true)?;
             let mut reread = Vec::new();
-            source.metadata_reader()?.take(MAX_BYTES + 1).read_to_end(&mut reread)?;
+            source
+                .metadata_reader()?
+                .take(MAX_BYTES + 1)
+                .read_to_end(&mut reread)?;
             if source.stamp()? != retained.stamp || reread != old.bytes {
-                return Err(invalid(format!("Backup changed; retained {}", backup.display())));
+                return Err(invalid(format!(
+                    "Backup changed; retained {}",
+                    backup.display()
+                )));
             }
             source.delete_metadata(&directory, name)?;
         }
@@ -457,8 +487,12 @@ fn replace(from: &Path, to: &Path, existing: Option<&Snapshot>, backup: &Path) -
     let success = unsafe {
         if existing.is_some() {
             ReplaceFileW(
-                b.as_ptr(), a.as_ptr(), recovery.as_ptr(), 0,
-                std::ptr::null(), std::ptr::null(),
+                b.as_ptr(),
+                a.as_ptr(),
+                recovery.as_ptr(),
+                0,
+                std::ptr::null(),
+                std::ptr::null(),
             )
         } else {
             MoveFileExW(a.as_ptr(), b.as_ptr(), MOVEFILE_WRITE_THROUGH)
@@ -466,17 +500,23 @@ fn replace(from: &Path, to: &Path, existing: Option<&Snapshot>, backup: &Path) -
     };
     if success == 0 {
         let error = io::Error::last_os_error();
-        return Err(io::Error::new(error.kind(), format!(
-            "Settings replacement: {error}; retained staging/backup if present: {}",
-            backup.display()
-        )));
+        return Err(io::Error::new(
+            error.kind(),
+            format!(
+                "Settings replacement: {error}; retained staging/backup if present: {}",
+                backup.display()
+            ),
+        ));
     }
     Ok(())
 }
 #[cfg(not(windows))]
 fn replace(from: &Path, to: &Path, existing: Option<&Snapshot>, backup: &Path) -> io::Result<()> {
     if let Some(old) = existing {
-        let mut file = fs::OpenOptions::new().write(true).create_new(true).open(backup)?;
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(backup)?;
         file.write_all(&old.bytes)?;
         file.sync_all()?;
     }
@@ -525,7 +565,8 @@ mod tests {
         fs::write(&target, corrupt).unwrap();
         assert!(save_at(&root, &Settings::default()).is_err());
         let backup = save_at_mode(&root, &Settings::default(), None, true)
-            .unwrap().expect("Corrupt original retained");
+            .unwrap()
+            .expect("Corrupt original retained");
         assert_eq!(fs::read(&backup).unwrap(), corrupt);
         assert_eq!(load_at(&root).unwrap().history_limit, 20);
         fs::remove_file(backup).unwrap();
@@ -536,8 +577,10 @@ mod tests {
         assert_eq!(fs::read(&target).unwrap(), future);
 
         fs::write(&target, serde_json::to_vec(&Settings::default()).unwrap()).unwrap();
-        let mut stale = Settings::default();
-        stale.history_limit = 50;
+        let stale = Settings {
+            history_limit: 50,
+            ..Settings::default()
+        };
         assert!(save_at_mode(&root, &Settings::default(), Some(&stale), false).is_err());
         fs::remove_file(target).unwrap();
         fs::remove_dir(root.join("data")).unwrap();

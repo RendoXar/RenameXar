@@ -72,11 +72,14 @@ impl Checked {
             Self::Restore(plan) => plan.name_pairs().map_err(|e| e.to_string())?,
             Self::Archive(_) => Vec::new(),
         };
-        Ok(pairs.into_iter().map(|p| ReviewRow {
-            directory: p.directory.to_string_lossy().as_ref().into(),
-            source: p.source.into(),
-            target: p.target.into(),
-        }).collect())
+        Ok(pairs
+            .into_iter()
+            .map(|p| ReviewRow {
+                directory: p.directory.to_string_lossy().as_ref().into(),
+                source: p.source.into(),
+                target: p.target.into(),
+            })
+            .collect())
     }
 
     fn counts(&self) -> (usize, usize) {
@@ -164,8 +167,16 @@ impl Controller {
         match settings::remnants() {
             Ok(paths) if !paths.is_empty() => warnings.push(format!(
                 "{}:\n{}",
-                t(prefs.english, "Erhaltene Einstellungsreste", "Retained settings remnants"),
-                paths.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join("\n")
+                t(
+                    prefs.english,
+                    "Erhaltene Einstellungsreste",
+                    "Retained settings remnants"
+                ),
+                paths
+                    .iter()
+                    .map(|p| p.display().to_string())
+                    .collect::<Vec<_>>()
+                    .join("\n")
             )),
             Err(error) => warnings.push(error.to_string()),
             _ => {}
@@ -305,7 +316,9 @@ impl Controller {
         }
     }
     fn refresh(&mut self) {
-        let Some(ui) = self.ui.upgrade() else { return; };
+        let Some(ui) = self.ui.upgrade() else {
+            return;
+        };
         self.preview_revision = self.preview_revision.wrapping_add(1);
         self.rendered_revision = None;
         ui.set_has_check(false);
@@ -317,7 +330,9 @@ impl Controller {
 
     fn start_preview(&mut self) {
         const WORKER_THRESHOLD: usize = 2000;
-        let Some(ui) = self.ui.upgrade() else { return; };
+        let Some(ui) = self.ui.upgrade() else {
+            return;
+        };
         if self.preview_worker.is_some() {
             ui.set_preview_pending(true);
             return;
@@ -330,9 +345,12 @@ impl Controller {
         ui.set_preview_pending(true);
         let revision = self.preview_revision;
         let snapshot = self.job.preview_snapshot();
-        match spawn_worker("renamexar-preview", self.ui.clone(), |ui| ui.invoke_preview_finished(), move || {
-            Ok(snapshot.preview())
-        }) {
+        match spawn_worker(
+            "renamexar-preview",
+            self.ui.clone(),
+            |ui| ui.invoke_preview_finished(),
+            move || Ok(snapshot.preview()),
+        ) {
             Ok(rx) => self.preview_worker = Some((revision, rx)),
             Err(error) => {
                 ui.set_preview_pending(false);
@@ -343,7 +361,9 @@ impl Controller {
     }
 
     fn preview_finished(&mut self) {
-        let Some((revision, rx)) = self.preview_worker.take() else { return; };
+        let Some((revision, rx)) = self.preview_worker.take() else {
+            return;
+        };
         if revision != self.preview_revision {
             // At most one preview task exists; coalesce intermediate edits.
             self.start_preview();
@@ -367,7 +387,9 @@ impl Controller {
     }
 
     fn render_preview(&mut self, p: Preview) {
-        let Some(ui) = self.ui.upgrade() else { return; };
+        let Some(ui) = self.ui.upgrade() else {
+            return;
+        };
         let en = ui.get_english();
         let count = p.rows.len();
         let error = self.draft_error.as_ref().or(p.rule_error.as_ref());
@@ -419,15 +441,28 @@ impl Controller {
     }
 
     fn refresh_chrome(&mut self) {
-        let Some(ui) = self.ui.upgrade() else { return; };
+        let Some(ui) = self.ui.upgrade() else {
+            return;
+        };
         let en = ui.get_english();
         ui.set_profiles(model(
             std::iter::once(t(en, "Profil laden", "Load profile").into())
                 .chain(
                     Settings::samples(en)
                         .into_iter()
-                        .map(|p| SharedString::from(format!("{}: {}", t(en, "Beispiel", "Sample"), p.name)))
-                        .chain(self.prefs.profiles.iter().map(|p| SharedString::from(p.name.as_str()))),
+                        .map(|p| {
+                            SharedString::from(format!(
+                                "{}: {}",
+                                t(en, "Beispiel", "Sample"),
+                                p.name
+                            ))
+                        })
+                        .chain(
+                            self.prefs
+                                .profiles
+                                .iter()
+                                .map(|p| SharedString::from(p.name.as_str())),
+                        ),
                 )
                 .collect(),
         ));
@@ -451,12 +486,15 @@ impl Controller {
     }
 
     fn refresh_active(&mut self) {
-        let Some(ui) = self.ui.upgrade() else { return; };
-        let active = self
-            .active_file
-            .and_then(|id| {
-                self.job.files().iter().find(|f| f.id() == id && self.job.is_visible(f))
-            });
+        let Some(ui) = self.ui.upgrade() else {
+            return;
+        };
+        let active = self.active_file.and_then(|id| {
+            self.job
+                .files()
+                .iter()
+                .find(|f| f.id() == id && self.job.is_visible(f))
+        });
         if let Some(f) = active {
             ui.set_active_file(f.id().to_string().into());
             ui.set_active_path(f.path().to_string_lossy().as_ref().into());
@@ -578,11 +616,16 @@ impl Controller {
         let recursive = ui.get_recursive();
         // A worker builds only an import delta. The existing job and
         // rule chain stay in the controller even if the worker fails.
-        match spawn_worker("renamexar-import", self.ui.clone(), |ui| ui.invoke_import_finished(), move || {
-            let mut delta = Job::default();
-            let report = delta.import(&paths, recursive);
-            Ok((delta, report))
-        }) {
+        match spawn_worker(
+            "renamexar-import",
+            self.ui.clone(),
+            |ui| ui.invoke_import_finished(),
+            move || {
+                let mut delta = Job::default();
+                let report = delta.import(&paths, recursive);
+                Ok((delta, report))
+            },
+        ) {
             Ok(rx) => {
                 self.importing = Some(rx);
                 ui.set_busy(true);
@@ -609,7 +652,9 @@ impl Controller {
                         use std::fmt::Write as _;
                         // Bound temporary diagnostic memory; preserve counts.
                         if details.len() >= 256 * 1024 {
-                            if !details.ends_with("\n…\n") { details.push_str("\n…\n"); }
+                            if !details.ends_with("\n…\n") {
+                                details.push_str("\n…\n");
+                            }
                             break;
                         }
                         let _ = writeln!(details, "{}: {}", issue.path.display(), issue.message);
@@ -649,12 +694,19 @@ impl Controller {
             return;
         }
         let id = id.parse::<u64>().ok();
-        let file = id.and_then(|id| self.job.files().iter().find(|f| {
-            f.id() == id && self.job.is_visible(f)
-        }));
+        let file = id.and_then(|id| {
+            self.job
+                .files()
+                .iter()
+                .find(|f| f.id() == id && self.job.is_visible(f))
+        });
         self.active_file = file.map(|f| f.id());
         if let Some(ui) = self.ui.upgrade() {
-            ui.set_override_text(file.and_then(|f| f.target_override()).unwrap_or_default().into());
+            ui.set_override_text(
+                file.and_then(|f| f.target_override())
+                    .unwrap_or_default()
+                    .into(),
+            );
         }
         self.refresh_active();
     }
@@ -787,8 +839,12 @@ impl Controller {
         }
     }
     fn reset_settings(&mut self) {
-        let Some(ui) = self.ui.upgrade() else { return; };
-        if ui.get_busy() || !ui.get_settings_open() { return; }
+        let Some(ui) = self.ui.upgrade() else {
+            return;
+        };
+        if ui.get_busy() || !ui.get_settings_open() {
+            return;
+        }
         match settings::reset() {
             Ok(backup) => {
                 self.prefs = Settings::default();
@@ -797,7 +853,9 @@ impl Controller {
                 ui.set_profile_index(0);
                 ui.set_profile_name("".into());
                 let message = match backup {
-                    Some(path) => format!("Beschädigte Einstellungen gesichert:\n{}", path.display()),
+                    Some(path) => {
+                        format!("Beschädigte Einstellungen gesichert:\n{}", path.display())
+                    }
                     None => "Einstellungen zurückgesetzt".to_owned(),
                 };
                 ui.set_settings_message(message.into());
@@ -1030,8 +1088,11 @@ impl Controller {
         ui.set_update_message(msg.into());
         ui.set_update_auto(self.prefs.check_updates);
         ui.set_update_allowed(
-            cfg!(windows) && !self.recovery_blocked && self.job.files().is_empty()
-                && self.job.rules().is_empty() && self.draft_error.is_none(),
+            cfg!(windows)
+                && !self.recovery_blocked
+                && self.job.files().is_empty()
+                && self.job.rules().is_empty()
+                && self.draft_error.is_none(),
         );
     }
     fn automatic_update(&mut self, value: bool) {
@@ -1176,18 +1237,32 @@ impl Controller {
                     recovery_blocked = !names.is_empty();
                     let single = names.len() == 1;
                     for name in names {
-                        rows.push(
-                            format!("{} · {}", t(en, "Wiederherstellung", "Recovery"), name),
-                        );
+                        rows.push(format!(
+                            "{} · {}",
+                            t(en, "Wiederherstellung", "Recovery"),
+                            name
+                        ));
                         let detail = renamexar::executor::recovery_detail(&name);
                         let actionable = match &detail {
                             Ok(terminal) => *terminal || single,
                             Err(_) => false,
                         };
                         let explanation = match detail {
-                            Ok(true) => t(en, "Abgeschlossenes Journal kann archiviert werden.", "Completed journal can be archived.").to_owned(),
-                            Ok(false) if single => t(en, "Wiederherstellung prüfen.", "Review recovery.").to_owned(),
-                            Ok(false) => t(en, "Weitere offene Journale verhindern die Wiederherstellung.", "Other unresolved journals prevent recovery.").to_owned(),
+                            Ok(true) => t(
+                                en,
+                                "Abgeschlossenes Journal kann archiviert werden.",
+                                "Completed journal can be archived.",
+                            )
+                            .to_owned(),
+                            Ok(false) if single => {
+                                t(en, "Wiederherstellung prüfen.", "Review recovery.").to_owned()
+                            }
+                            Ok(false) => t(
+                                en,
+                                "Weitere offene Journale verhindern die Wiederherstellung.",
+                                "Other unresolved journals prevent recovery.",
+                            )
+                            .to_owned(),
                             Err(error) => error.to_string(),
                         };
                         details.push(format!("{name}\n{explanation}"));
@@ -1221,19 +1296,21 @@ impl Controller {
                             })
                             .map(renamexar::files::date_utc)
                             .unwrap_or_default();
-                        rows.push(
-                            format!(
-                                "{date} · {} {} · {state}",
-                                entry.files,
-                                t(en, "Dateien", "files")
-                            ),
-                        );
+                        rows.push(format!(
+                            "{date} · {} {} · {state}",
+                            entry.files,
+                            t(en, "Dateien", "files")
+                        ));
                         details.push(format!(
                             "{}\n{} / {} {} · {state}",
                             entry.name,
                             entry.operations,
                             entry.planned_operations,
-                            t(en, "ausgeführte/geplante Operationen", "executed/planned operations")
+                            t(
+                                en,
+                                "ausgeführte/geplante Operationen",
+                                "executed/planned operations"
+                            )
                         ));
                         choices.push(HistoryChoice {
                             name: entry.name,
@@ -1242,7 +1319,11 @@ impl Controller {
                         });
                     }
                     for issue in issues {
-                        rows.push(format!("{} · {}", t(en, "Gesperrt", "Blocked"), issue.path.display()));
+                        rows.push(format!(
+                            "{} · {}",
+                            t(en, "Gesperrt", "Blocked"),
+                            issue.path.display()
+                        ));
                         details.push(format!("{}\n{}", issue.path.display(), issue.reason));
                         choices.push(HistoryChoice {
                             name: String::new(),
@@ -1254,18 +1335,29 @@ impl Controller {
                 Err(e) => errors.push(e.to_string()),
             }
         }
-        HistorySnapshot { rows, details, choices, errors, recovery_blocked }
+        HistorySnapshot {
+            rows,
+            details,
+            choices,
+            errors,
+            recovery_blocked,
+        }
     }
 
     fn open_history(&mut self) {
         if !self.editable() || self.history_worker.is_some() {
             return;
         }
-        let Some(ui) = self.ui.upgrade() else { return; };
+        let Some(ui) = self.ui.upgrade() else {
+            return;
+        };
         let en = self.english();
-        match spawn_worker("renamexar-history", self.ui.clone(), |ui| ui.invoke_history_finished(), move || {
-            Ok(Self::read_history(en))
-        }) {
+        match spawn_worker(
+            "renamexar-history",
+            self.ui.clone(),
+            |ui| ui.invoke_history_finished(),
+            move || Ok(Self::read_history(en)),
+        ) {
             Ok(rx) => {
                 self.history_worker = Some(rx);
                 ui.set_busy(true);
@@ -1282,8 +1374,12 @@ impl Controller {
     }
 
     fn history_finished(&mut self) {
-        let Some(rx) = self.history_worker.take() else { return; };
-        let Some(ui) = self.ui.upgrade() else { return; };
+        let Some(rx) = self.history_worker.take() else {
+            return;
+        };
+        let Some(ui) = self.ui.upgrade() else {
+            return;
+        };
         ui.set_busy(false);
         let en = self.english();
         match rx.try_recv() {
@@ -1291,7 +1387,9 @@ impl Controller {
                 self.recovery_blocked = snapshot.recovery_blocked;
                 self.history_details = snapshot.details;
                 self.history_choices = snapshot.choices;
-                ui.set_history_rows(model(snapshot.rows.into_iter().map(SharedString::from).collect()));
+                ui.set_history_rows(model(
+                    snapshot.rows.into_iter().map(SharedString::from).collect(),
+                ));
                 ui.set_history_detail(if snapshot.errors.is_empty() {
                     t(en, "Auftrag auswählen", "Select a job").into()
                 } else {
@@ -1309,10 +1407,12 @@ impl Controller {
             }
         }
         ui.set_recovery_blocked(self.recovery_blocked);
-        if self.recovery_blocked { ui.set_has_check(false); }
+        if self.recovery_blocked {
+            ui.set_has_check(false);
+        }
         self.render_updates();
     }
-    
+
     fn select_history(&mut self, index: i32) {
         if let Some(detail) = usize::try_from(index)
             .ok()
@@ -1447,7 +1547,9 @@ impl Controller {
             self.refresh();
             return;
         }
-        if self.rendered_revision != Some(self.preview_revision) || self.ui.upgrade().is_none_or(|ui| !ui.get_has_check()) {
+        if self.rendered_revision != Some(self.preview_revision)
+            || self.ui.upgrade().is_none_or(|ui| !ui.get_has_check())
+        {
             return;
         }
         #[cfg(windows)]
@@ -1457,22 +1559,44 @@ impl Controller {
             let Some(ui) = self.ui.upgrade() else {
                 return;
             };
-            match spawn_worker("renamexar-check", self.ui.clone(), |ui| ui.invoke_check_finished(), move || {
-                let preview = snapshot.preview();
-                if !preview.can_check() { return Err("Preview is not valid".into()); }
-                let ids: HashSet<u64> = preview.rows.iter().filter(|r| r.changed).map(|r| r.id).collect();
-                let requests: Result<Vec<_>, String> = snapshot.files().iter().zip(preview.rows)
-                    .filter(|(_, row)| row.selected)
-                    .map(|(file, row)| {
-                        if file.id() != row.id { return Err("Preview row identity changed".into()); }
-                        Ok(RequestedChange {
-                            captured: file.captured().ok_or("Missing captured file identity")?.clone(),
-                            target: row.target?,
+            match spawn_worker(
+                "renamexar-check",
+                self.ui.clone(),
+                |ui| ui.invoke_check_finished(),
+                move || {
+                    let preview = snapshot.preview();
+                    if !preview.can_check() {
+                        return Err("Preview is not valid".into());
+                    }
+                    let ids: HashSet<u64> = preview
+                        .rows
+                        .iter()
+                        .filter(|r| r.changed)
+                        .map(|r| r.id)
+                        .collect();
+                    let requests: Result<Vec<_>, String> = snapshot
+                        .files()
+                        .iter()
+                        .zip(preview.rows)
+                        .filter(|(_, row)| row.selected)
+                        .map(|(file, row)| {
+                            if file.id() != row.id {
+                                return Err("Preview row identity changed".into());
+                            }
+                            Ok(RequestedChange {
+                                captured: file
+                                    .captured()
+                                    .ok_or("Missing captured file identity")?
+                                    .clone(),
+                                target: row.target?,
+                            })
                         })
-                    })
-                    .collect();
-                prepare(requests?).map(|p| Checked::Rename(p, ids)).map_err(|e| e.to_string())
-            }) {
+                        .collect();
+                    prepare(requests?)
+                        .map(|p| Checked::Rename(p, ids))
+                        .map_err(|e| e.to_string())
+                },
+            ) {
                 Ok(rx) => {
                     self.checking = Some(rx);
                     ui.set_busy(true);
@@ -1506,15 +1630,21 @@ impl Controller {
             if !choice.actionable {
                 return;
             }
-            match spawn_worker("renamexar-review", self.ui.clone(), |ui| ui.invoke_check_finished(), move || {
-                use renamexar::executor::{recovery_is_terminal, review_restore};
-                (|| -> std::io::Result<Checked> {
-                    if !choice.from_history && recovery_is_terminal(&choice.name)? {
-                        return Ok(Checked::Archive(choice.name));
-                    }
-                    review_restore(&choice.name, choice.from_history).map(Checked::Restore)
-                })().map_err(|e| e.to_string())
-            }) {
+            match spawn_worker(
+                "renamexar-review",
+                self.ui.clone(),
+                |ui| ui.invoke_check_finished(),
+                move || {
+                    use renamexar::executor::{recovery_is_terminal, review_restore};
+                    (|| -> std::io::Result<Checked> {
+                        if !choice.from_history && recovery_is_terminal(&choice.name)? {
+                            return Ok(Checked::Archive(choice.name));
+                        }
+                        review_restore(&choice.name, choice.from_history).map(Checked::Restore)
+                    })()
+                    .map_err(|e| e.to_string())
+                },
+            ) {
                 Ok(rx) => {
                     self.checking = Some(rx);
                     ui.set_busy(true);
@@ -1604,54 +1734,59 @@ impl Controller {
             ui.set_cancel_requested(false);
             ui.set_progress_text("0".into());
             ui.set_progress_value(0.0);
-            let worker = spawn_worker("renamexar-execute", self.ui.clone(), |ui| ui.invoke_execution_finished(), move || {
-                let mut last = std::time::Instant::now();
-                let mut progress = |done: usize, total: usize| {
-                    if done != total && last.elapsed() < std::time::Duration::from_millis(100) {
-                        return;
-                    }
-                    last = std::time::Instant::now();
-                    let text = format!("{done} / {total}");
-                    let fraction = if total == 0 {
-                        1.0
-                    } else {
-                        done as f32 / total as f32
+            let worker = spawn_worker(
+                "renamexar-execute",
+                self.ui.clone(),
+                |ui| ui.invoke_execution_finished(),
+                move || {
+                    let mut last = std::time::Instant::now();
+                    let mut progress = |done: usize, total: usize| {
+                        if done != total && last.elapsed() < std::time::Duration::from_millis(100) {
+                            return;
+                        }
+                        last = std::time::Instant::now();
+                        let text = format!("{done} / {total}");
+                        let fraction = if total == 0 {
+                            1.0
+                        } else {
+                            done as f32 / total as f32
+                        };
+                        let _ = weak.upgrade_in_event_loop(move |ui| {
+                            ui.set_progress_text(text.into());
+                            ui.set_progress_value(fraction);
+                        });
                     };
-                    let _ = weak.upgrade_in_event_loop(move |ui| {
-                        ui.set_progress_text(text.into());
-                        ui.set_progress_value(fraction);
-                    });
-                };
-                let (result, renamed, archival) = match checked {
-                    Checked::Rename(plan, ids) => {
-                        (executor::execute(plan, &cancel, &mut progress), ids, false)
-                    }
-                    Checked::Restore(review) => (
-                        executor::restore(review, &cancel, &mut progress),
-                        HashSet::new(),
-                        false,
-                    ),
-                    Checked::Archive(name) => (
-                        executor::archive_terminal(&name).map(|journal| Outcome::Completed {
-                            journal,
-                            operations: 0,
-                        }),
-                        HashSet::new(),
-                        true,
-                    ),
-                };
-                let retention_warning = if matches!(&result, Ok(Outcome::Completed { .. })) {
-                    executor::trim_history(limit).err().map(|e| e.to_string())
-                } else {
-                    None
-                };
-                Ok(Finished {
-                    result: result.map_err(|e| e.to_string()),
-                    renamed,
-                    archival,
-                    retention_warning,
-                })
-            });
+                    let (result, renamed, archival) = match checked {
+                        Checked::Rename(plan, ids) => {
+                            (executor::execute(plan, &cancel, &mut progress), ids, false)
+                        }
+                        Checked::Restore(review) => (
+                            executor::restore(review, &cancel, &mut progress),
+                            HashSet::new(),
+                            false,
+                        ),
+                        Checked::Archive(name) => (
+                            executor::archive_terminal(&name).map(|journal| Outcome::Completed {
+                                journal,
+                                operations: 0,
+                            }),
+                            HashSet::new(),
+                            true,
+                        ),
+                    };
+                    let retention_warning = if matches!(&result, Ok(Outcome::Completed { .. })) {
+                        executor::trim_history(limit).err().map(|e| e.to_string())
+                    } else {
+                        None
+                    };
+                    Ok(Finished {
+                        result: result.map_err(|e| e.to_string()),
+                        renamed,
+                        archival,
+                        retention_warning,
+                    })
+                },
+            );
             match worker {
                 Ok(rx) => self.running = Some((flag, rx)),
                 Err(error) => {
@@ -1760,7 +1895,14 @@ impl Controller {
                     }
                     msg
                 }
-                Ok(Err(error)) => format!("{}: {error}", t(en, "Ergebnis unbekannt – Wiederherstellung prüfen", "Result unknown – review recovery")),
+                Ok(Err(error)) => format!(
+                    "{}: {error}",
+                    t(
+                        en,
+                        "Ergebnis unbekannt – Wiederherstellung prüfen",
+                        "Result unknown – review recovery"
+                    )
+                ),
                 Err(error) => format!("{}: {error}", t(en, "Ergebnis unbekannt", "Result unknown")),
             };
             self.scan_recovery();

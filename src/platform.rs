@@ -13,12 +13,12 @@ use std::path::Path;
 use windows_sys::Win32::{
     Foundation::HANDLE,
     Storage::FileSystem::{
-        FileDispositionInfo, FileIdInfo, FileRenameInfo, GetFileInformationByHandle, GetFileInformationByHandleEx,
-        GetFinalPathNameByHandleW, GetVolumeInformationByHandleW, SetFileInformationByHandle,
-        BY_HANDLE_FILE_INFORMATION, FILE_ADD_FILE, FILE_DISPOSITION_INFO, FILE_RENAME_INFO, FILE_TRAVERSE, FILE_GENERIC_READ,
-        FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
-        FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO, FILE_READ_ATTRIBUTES, FILE_SHARE_READ,
-        FILE_SHARE_WRITE,
+        FileDispositionInfo, FileIdInfo, FileRenameInfo, GetFileInformationByHandle,
+        GetFileInformationByHandleEx, GetFinalPathNameByHandleW, GetVolumeInformationByHandleW,
+        SetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_ADD_FILE,
+        FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_DISPOSITION_INFO,
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ, FILE_ID_INFO,
+        FILE_READ_ATTRIBUTES, FILE_RENAME_INFO, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE,
     },
 };
 
@@ -219,8 +219,9 @@ impl Directory {
     }
 
     /// Pin the full parent chain for the absolute Win32 target form.
-    /// Open from root to leaf, reject reparse points and deny write/delete
-    /// sharing on each directory object until the native rename returns.
+    /// Open from root to leaf, reject reparse points and deny delete sharing.
+    /// The kernel opens the rename target directory for FILE_WRITE_DATA.
+    /// Denying write sharing here would block our own native rename.
     fn pin_path(&self) -> io::Result<(std::path::PathBuf, Vec<File>)> {
         let path = actual_path(&self.file)?;
         let mut chain: Vec<_> = path.ancestors().filter(|p| p.has_root()).collect();
@@ -229,7 +230,7 @@ impl Directory {
         for entry in chain {
             let file = OpenOptions::new()
                 .access_mode(FILE_READ_ATTRIBUTES | FILE_TRAVERSE)
-                .share_mode(FILE_SHARE_READ)
+                .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
                 .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
                 .open(entry)?;
             let info = information(&file)?;
@@ -240,8 +241,11 @@ impl Directory {
             }
             pins.push(file);
         }
-        let leaf = pins.last().ok_or_else(|| invalid("Missing pinned directory"))?;
-        if identity(leaf)? != self.id || actual_path(leaf)? != path
+        let leaf = pins
+            .last()
+            .ok_or_else(|| invalid("Missing pinned directory"))?;
+        if identity(leaf)? != self.id
+            || actual_path(leaf)? != path
             || actual_path(&self.file)? != path
         {
             return Err(invalid("Target directory path or identity changed"));
@@ -271,7 +275,7 @@ impl Directory {
             | if metadata { FILE_GENERIC_READ } else { 0 };
         let file = OpenOptions::new()
             .access_mode(access)
-             .share_mode(if for_rename || metadata {
+            .share_mode(if for_rename || metadata {
                 FILE_SHARE_READ
             } else {
                 FILE_SHARE_READ | FILE_SHARE_WRITE
@@ -348,18 +352,15 @@ impl Source {
             )
         } == 0
         {
-            return Err(native_error("SetFileInformationByHandle(FileDispositionInfo)"));
+            return Err(native_error(
+                "SetFileInformationByHandle(FileDispositionInfo)",
+            ));
         }
         Ok(())
     }
 
     /// Cross-directory movement is restricted to validated application metadata.
-    pub fn move_metadata(
-        &self,
-        from: &Directory,
-        to: &Directory,
-        name: &str,
-    ) -> io::Result<()> {
+    pub fn move_metadata(&self, from: &Directory, to: &Directory, name: &str) -> io::Result<()> {
         self.move_metadata_as(from, to, name, name)
     }
 
@@ -371,7 +372,9 @@ impl Source {
         source_name: &str,
         target_name: &str,
     ) -> io::Result<()> {
-        if !self.metadata || !self.for_rename || self.directory != from.id
+        if !self.metadata
+            || !self.for_rename
+            || self.directory != from.id
             || self.id.volume != to.id.volume
         {
             return Err(invalid("Unconfirmed metadata movement"));
@@ -388,7 +391,8 @@ impl Source {
         }
         let info = information(&self.file)?;
         if info.nNumberOfLinks != 1
-            || info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT) != 0
+            || info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)
+                != 0
         {
             return Err(invalid("Source type or link count changed"));
         }
@@ -447,9 +451,8 @@ impl Source {
         }
         let name_bytes = wide.len() * size_of::<u16>();
         wide.push(0);
-        let length = (offset_of!(FILE_RENAME_INFO, FileName)
-            + wide.len() * size_of::<u16>())
-        .max(size_of::<FILE_RENAME_INFO>());
+        let length = (offset_of!(FILE_RENAME_INFO, FileName) + wide.len() * size_of::<u16>())
+            .max(size_of::<FILE_RENAME_INFO>());
         let mut storage = vec![0usize; length.div_ceil(size_of::<usize>())];
         let ptr = storage.as_mut_ptr().cast::<FILE_RENAME_INFO>();
         unsafe {
@@ -501,7 +504,10 @@ mod tests {
 
     fn assert_unchanged(path: &Path) {
         assert_eq!(std::fs::read(path.join("a.txt")).unwrap(), b"original");
-        assert_eq!(std::fs::read(path.join("occupied.txt")).unwrap(), b"untouched");
+        assert_eq!(
+            std::fs::read(path.join("occupied.txt")).unwrap(),
+            b"untouched"
+        );
         assert!(!path.join("b.txt").exists());
     }
 
@@ -530,8 +536,13 @@ mod tests {
                 volume: 0,
                 file: [0; 16],
             };
-            let error = source.rename_no_replace(&directory, &wrong, "b.txt").unwrap_err();
-            assert_eq!(error.to_string(), "Unconfirmed source or directory identity");
+            let error = source
+                .rename_no_replace(&directory, &wrong, "b.txt")
+                .unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                "Unconfirmed source or directory identity"
+            );
             assert_eq!(source.stamp().unwrap(), before);
             assert_unchanged(&path);
         }
@@ -557,10 +568,40 @@ mod tests {
                 .and_then(|e| e.downcast_ref::<NativeFailure>())
                 .expect("Expected native collision, not an earlier unrelated failure");
             assert_eq!(native.api, "SetFileInformationByHandle(FileRenameInfo)");
-            assert!(matches!(native.error.raw_os_error(), Some(80 | 183)), "{error}");
+            assert!(
+                matches!(native.error.raw_os_error(), Some(80 | 183)),
+                "{error}"
+            );
             assert_eq!(source.stamp().unwrap(), before);
-            assert_eq!(directory.open_source("occupied.txt", false).unwrap().stamp().unwrap(), expected);
+            assert_eq!(
+                directory
+                    .open_source("occupied.txt", false)
+                    .unwrap()
+                    .stamp()
+                    .unwrap(),
+                expected
+            );
             assert_unchanged(&path);
+        }
+        clean(&path, "a.txt");
+    }
+
+    #[test]
+    fn pinned_directory_permits_target_write_access_but_not_delete() {
+        use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_DELETE;
+        let path = fixture();
+        {
+            let directory = Directory::open(&path).unwrap();
+            let (_path, _pins) = directory.pin_path().unwrap();
+            // The same directory must remain openable for creating the new
+            // entry, but another caller must not acquire DELETE access.
+            assert!(directory.target_limit().is_ok());
+            let deletion = OpenOptions::new()
+                .access_mode(0x0001_0000)
+                .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(&path);
+            assert_eq!(deletion.unwrap_err().raw_os_error(), Some(32));
         }
         clean(&path, "a.txt");
     }
@@ -572,13 +613,18 @@ mod tests {
             let directory = Directory::open(&path).unwrap();
             let source = directory.open_source("a.txt", true).unwrap();
             let before = source.stamp().unwrap();
-            source.rename_no_replace(&directory, source.identity(), "b.txt").unwrap();
+            source
+                .rename_no_replace(&directory, source.identity(), "b.txt")
+                .unwrap();
             assert_eq!(source.stamp().unwrap(), before);
             source.verify_location(&directory, "b.txt").unwrap();
         }
         assert!(!path.join("a.txt").exists());
         assert_eq!(std::fs::read(path.join("b.txt")).unwrap(), b"original");
-        assert_eq!(std::fs::read(path.join("occupied.txt")).unwrap(), b"untouched");
+        assert_eq!(
+            std::fs::read(path.join("occupied.txt")).unwrap(),
+            b"untouched"
+        );
         clean(&path, "b.txt");
     }
 }

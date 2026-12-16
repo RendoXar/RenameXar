@@ -198,14 +198,21 @@ pub fn prepare(requests: Vec<RequestedChange>) -> io::Result<Prepared> {
         let dir = checked_directory(&path, &group[0].captured.directory_id)?;
         let names = snapshot(&path)?;
         let has_changes = group.iter().any(|r| r.captured.source != r.target);
-        let component_limit = if has_changes { dir.target_limit()? } else { 255 };
+        let component_limit = if has_changes {
+            dir.target_limit()?
+        } else {
+            255
+        };
         let namespace: HashSet<_> = names.iter().map(|n| key(n)).collect();
         let mut identities = HashMap::new();
         let mut changes = Vec::new();
         for request in group {
             let c = &request.captured;
             if dir.identity() != &c.directory_id
-                || dir.open_source(&c.source, c.source != request.target)?.stamp()? != c.stamp
+                || dir
+                    .open_source(&c.source, c.source != request.target)?
+                    .stamp()?
+                    != c.stamp
             {
                 return Err(invalid("File changed or is unavailable"));
             }
@@ -223,7 +230,12 @@ pub fn prepare(requests: Vec<RequestedChange>) -> io::Result<Prepared> {
             // resolve to an entry even when the conservative snapshot is free.
             if !namespace.contains(&key(&step.target)) {
                 match fs::symlink_metadata(path.join(&step.target)) {
-                    Ok(_) => return Err(invalid(format!("Unmodelled occupied target: {}", step.target))),
+                    Ok(_) => {
+                        return Err(invalid(format!(
+                            "Unmodelled occupied target: {}",
+                            step.target
+                        )))
+                    }
                     Err(error) if error.kind() == io::ErrorKind::NotFound => {}
                     Err(error) => return Err(error),
                 }
@@ -599,7 +611,8 @@ fn journal_handle(path: &Path, mutate: bool) -> io::Result<(Directory, crate::pl
         .filter(|n| job_name(n))
         .ok_or_else(|| invalid("Unknown journal filename"))?;
     let dir = Directory::open(
-        path.parent().ok_or_else(|| invalid("Missing journal parent"))?,
+        path.parent()
+            .ok_or_else(|| invalid("Missing journal parent"))?,
     )?;
     let source = dir.open_metadata(name, mutate)?;
     Ok((dir, source))
@@ -618,7 +631,10 @@ fn move_record(from: &Path, to: &Path, expected: &State) -> io::Result<()> {
     if &state != expected || !state.integrity_verified() {
         return Err(invalid("Journal changed or lacks checksum protection"));
     }
-    let name = from.file_name().and_then(|n| n.to_str()).ok_or_else(|| invalid("Missing journal name"))?;
+    let name = from
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| invalid("Missing journal name"))?;
     if to.file_name() != from.file_name() {
         return Err(invalid("Journal name must be preserved"));
     }
@@ -632,7 +648,10 @@ impl Storage {
             return Err(invalid("Not a recovery record"));
         }
         let state = owned_record(path)?;
-        if !state.integrity_verified() || !(state.complete || state.restored) || state.pending_intent {
+        if !state.integrity_verified()
+            || !(state.complete || state.restored)
+            || state.pending_intent
+        {
             return Err(invalid("Unresolved record must remain in recovery"));
         }
         let target = self.history.join(
@@ -681,7 +700,11 @@ pub fn history_with_issues() -> io::Result<(Vec<HistoryEntry>, Vec<JournalIssue>
 fn list_history(folder: &Path) -> io::Result<Vec<HistoryEntry>> {
     let (entries, issues) = scan_history(folder)?;
     if let Some(issue) = issues.first() {
-        return Err(invalid(format!("{}: {}", issue.path.display(), issue.reason)));
+        return Err(invalid(format!(
+            "{}: {}",
+            issue.path.display(),
+            issue.reason
+        )));
     }
     Ok(entries)
 }
@@ -699,11 +722,16 @@ fn scan_history(folder: &Path) -> io::Result<(Vec<HistoryEntry>, Vec<JournalIssu
         let path = entry?.path();
         match history_entry(&path) {
             Ok(entry) => result.push(entry),
-            Err(error) => issues.push(JournalIssue { path, reason: error.to_string() }),
+            Err(error) => issues.push(JournalIssue {
+                path,
+                reason: error.to_string(),
+            }),
         }
     }
     result.sort_by(|a, b| {
-        b.created_ns.cmp(&a.created_ns).then_with(|| a.name.cmp(&b.name))
+        b.created_ns
+            .cmp(&a.created_ns)
+            .then_with(|| a.name.cmp(&b.name))
     });
     Ok((result, issues))
 }
@@ -740,7 +768,9 @@ fn history_entry(path: &Path) -> io::Result<HistoryEntry> {
 }
 
 pub fn recovery_detail(name: &str) -> io::Result<bool> {
-    if !job_name(name) { return Err(invalid("Unknown recovery filename")); }
+    if !job_name(name) {
+        return Err(invalid("Unknown recovery filename"));
+    }
     let state = owned_record(&program_dir()?.join("data/recovery").join(name))?;
     if !state.integrity_verified() {
         return Err(invalid("Legacy journal: retained without mutation"));
@@ -761,15 +791,27 @@ fn trim(storage: &Storage, limit: usize) -> io::Result<usize> {
     }
     let entries = list_history(&storage.history)?;
     let mut removed = 0;
-    for entry in entries.into_iter().filter(|e| e.verified && e.operations > 0).skip(limit) {
+    for entry in entries
+        .into_iter()
+        .filter(|e| e.verified && e.operations > 0)
+        .skip(limit)
+    {
         let path = storage.history.join(entry.name);
         let (directory, source) = journal_handle(&path, true)?;
         let state = crate::recovery::read_state(source.metadata_reader()?)?;
-        if !state.integrity_verified() || !(state.complete || state.restored) || state.pending_intent {
-            return Err(invalid("History record changed or is an unverified legacy journal"));
+        if !state.integrity_verified()
+            || !(state.complete || state.restored)
+            || state.pending_intent
+        {
+            return Err(invalid(
+                "History record changed or is an unverified legacy journal",
+            ));
         }
         // Delete the exact inspected handle, not a second path lookup.
-        let name = path.file_name().and_then(|n| n.to_str()).ok_or_else(|| invalid("Missing journal name"))?;
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or_else(|| invalid("Missing journal name"))?;
         source.delete_metadata(&directory, name)?;
         drop(source);
         removed += 1;
@@ -792,9 +834,12 @@ fn pending_names(folder: &Path) -> io::Result<Vec<String>> {
     let mut names = Vec::new();
     for entry in entries {
         let path = entry?.path();
-        names.push(path.file_name()
-            .ok_or_else(|| invalid("Missing recovery name"))?
-            .to_string_lossy().into_owned());
+        names.push(
+            path.file_name()
+                .ok_or_else(|| invalid("Missing recovery name"))?
+                .to_string_lossy()
+                .into_owned(),
+        );
     }
     names.sort();
     Ok(names)
@@ -817,7 +862,9 @@ impl RestoreReview {
     }
 
     pub fn name_pairs(&self) -> io::Result<Vec<ReviewPair>> {
-        Ok(self.state.locations(self.pending_applied)?
+        Ok(self
+            .state
+            .locations(self.pending_applied)?
             .into_iter()
             .filter(|f| f.current != f.original.source)
             .map(|f| ReviewPair {
@@ -860,9 +907,12 @@ fn review_reverse(state: &State) -> io::Result<(bool, usize, usize)> {
         if location.current != r.source {
             changed += 1;
         }
-        if !snapshots.contains_key(&path) {
+        if let std::collections::btree_map::Entry::Vacant(entry) = snapshots.entry(path.clone()) {
             let component_limit = dir.target_limit()?;
-            for step in state.steps[..effective].iter().filter(|s| directory_path(s) == path) {
+            for step in state.steps[..effective]
+                .iter()
+                .filter(|s| directory_path(s) == path)
+            {
                 dir.validate_target(&step.source, component_limit)?;
             }
             let names = snapshot(&path)?;
@@ -870,7 +920,7 @@ fn review_reverse(state: &State) -> io::Result<(bool, usize, usize)> {
             if set.len() != names.len() {
                 return Err(invalid("Ambiguous directory namespace"));
             }
-            snapshots.insert(path, set);
+            entry.insert(set);
         }
     }
     for r in state.steps[..effective].iter().rev() {
@@ -899,7 +949,9 @@ fn review_at(program: &Path, name: &str, from_history: bool) -> io::Result<Resto
     };
     let state = owned_record(&program.join(folder).join(name))?;
     if !state.integrity_verified() {
-        return Err(invalid("Legacy journal: retained for inspection; automatic recovery unavailable"));
+        return Err(invalid(
+            "Legacy journal: retained for inspection; automatic recovery unavailable",
+        ));
     }
     if from_history && !state.complete {
         return Err(invalid("History entry not undoable"));
@@ -1103,8 +1155,12 @@ mod tests {
         let review = review_at(&root, name, true).unwrap();
         let pairs = review.name_pairs().unwrap();
         assert_eq!(pairs.len(), 2);
-        assert!(pairs.iter().any(|p| p.source == "b.txt" && p.target == "a.txt"));
-        assert!(pairs.iter().any(|p| p.source == "a.txt" && p.target == "b.txt"));
+        assert!(pairs
+            .iter()
+            .any(|p| p.source == "b.txt" && p.target == "a.txt"));
+        assert!(pairs
+            .iter()
+            .any(|p| p.source == "a.txt" && p.target == "b.txt"));
         let restored = restore_at(&root, review, &AtomicBool::new(false), |_, _| {}).unwrap();
         let Outcome::Completed { journal, .. } = restored else {
             panic!("Undo failed: {restored:?}");

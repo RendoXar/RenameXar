@@ -367,14 +367,29 @@ impl Job {
 
     pub fn sort(&mut self, field: SortBy, descending: bool) {
         // Compute normalized keys once per entry, not twice per comparison.
-        let keys: HashMap<_, _> = self.files.iter().map(|file| {
-            let name = file.path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-            let folded = name.to_lowercase();
-            let extension = if field == SortBy::Extension {
-                file.path.extension().unwrap_or_default().to_string_lossy().to_lowercase()
-            } else { String::new() };
-            (file.id, (name, folded, extension))
-        }).collect();
+        let keys: HashMap<_, _> = self
+            .files
+            .iter()
+            .map(|file| {
+                let name = file
+                    .path
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned();
+                let folded = name.to_lowercase();
+                let extension = if field == SortBy::Extension {
+                    file.path
+                        .extension()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .to_lowercase()
+                } else {
+                    String::new()
+                };
+                (file.id, (name, folded, extension))
+            })
+            .collect();
         self.files.sort_by(|a, b| {
             let ak = &keys[&a.id];
             let bk = &keys[&b.id];
@@ -388,7 +403,11 @@ impl Job {
             .then_with(|| natural_folded_cmp(&ak.1, &bk.1))
             .then_with(|| ak.0.cmp(&bk.0))
             .then_with(|| a.path.cmp(&b.path));
-            if descending { order.reverse() } else { order }
+            if descending {
+                order.reverse()
+            } else {
+                order
+            }
         });
     }
 
@@ -406,7 +425,9 @@ impl Job {
     /// Unselected rows never participate in a rename or consume a number.
     pub fn preview(&self) -> Preview {
         let engine = self.compiled.get_or_init(|| Engine::new(&self.rules));
-        let (need_created, need_modified) = engine.as_ref().map_or((false, false), Engine::date_requirements);
+        let (need_created, need_modified) = engine
+            .as_ref()
+            .map_or((false, false), Engine::date_requirements);
         let mut out = Preview {
             rule_error: engine.as_ref().err().cloned(),
             ..Preview::default()
@@ -444,8 +465,16 @@ impl Job {
                     }
                 };
                 let folder = parent.file_name().and_then(|n| n.to_str()).unwrap_or("");
-                let created = if need_created { file.created.map(date_utc).unwrap_or_default() } else { String::new() };
-                let modified = if need_modified { file.modified.map(date_utc).unwrap_or_default() } else { String::new() };
+                let created = if need_created {
+                    file.created.map(date_utc).unwrap_or_default()
+                } else {
+                    String::new()
+                };
+                let modified = if need_modified {
+                    file.modified.map(date_utc).unwrap_or_default()
+                } else {
+                    String::new()
+                };
                 // Preserve the actual path even when a leaf cannot be converted
                 // to Unicode; block it rather than rename a lossy substitute.
                 (|| {
@@ -550,7 +579,8 @@ fn natural_folded_cmp(a: &str, b: &str) -> Ordering {
 fn filetime(ticks: u64) -> Option<SystemTime> {
     const UNIX_TICKS: u64 = 116_444_736_000_000_000;
     let delta = ticks.abs_diff(UNIX_TICKS);
-    let duration = std::time::Duration::new(delta / 10_000_000, ((delta % 10_000_000) * 100) as u32);
+    let duration =
+        std::time::Duration::new(delta / 10_000_000, ((delta % 10_000_000) * 100) as u32);
     if ticks >= UNIX_TICKS {
         UNIX_EPOCH.checked_add(duration)
     } else {
@@ -636,23 +666,47 @@ mod tests {
         a.length = 5;
         b.length = 10;
         c.length = 5;
-        let mut job = Job { files: vec![a, b, c], ..Job::default() };
+        let mut job = Job {
+            files: vec![a, b, c],
+            ..Job::default()
+        };
         job.sort(SortBy::Name, false);
-        assert_eq!(job.files().iter().map(FileEntry::id).collect::<Vec<_>>(), vec![3,2,1]);
+        assert_eq!(
+            job.files().iter().map(FileEntry::id).collect::<Vec<_>>(),
+            vec![3, 2, 1]
+        );
         job.sort(SortBy::Extension, false);
-        assert_eq!(job.files().iter().map(FileEntry::id).collect::<Vec<_>>(), vec![3,1,2]);
+        assert_eq!(
+            job.files().iter().map(FileEntry::id).collect::<Vec<_>>(),
+            vec![3, 1, 2]
+        );
         job.sort(SortBy::Size, true);
-        assert_eq!(job.files().iter().map(FileEntry::id).collect::<Vec<_>>(), vec![2,1,3]);
+        assert_eq!(
+            job.files().iter().map(FileEntry::id).collect::<Vec<_>>(),
+            vec![2, 1, 3]
+        );
         job.sort(SortBy::Created, false);
-        assert_eq!(job.files().iter().map(FileEntry::id).collect::<Vec<_>>(), vec![3,2,1]);
+        assert_eq!(
+            job.files().iter().map(FileEntry::id).collect::<Vec<_>>(),
+            vec![3, 2, 1]
+        );
     }
 
     #[test]
     fn snapshot_keeps_its_rule_revision_after_editor_changes() {
-        let mut job = Job { files: vec![row(1, "folder/a.jpg")], ..Job::default() };
-        job.set_rules(vec![Entry { enabled:true, rule: Rule::Prefix("old-".into()) }]);
+        let mut job = Job {
+            files: vec![row(1, "folder/a.jpg")],
+            ..Job::default()
+        };
+        job.set_rules(vec![Entry {
+            enabled: true,
+            rule: Rule::Prefix("old-".into()),
+        }]);
         let old = job.preview_snapshot();
-        job.set_rules(vec![Entry { enabled:true, rule: Rule::Prefix("new-".into()) }]);
+        job.set_rules(vec![Entry {
+            enabled: true,
+            rule: Rule::Prefix("new-".into()),
+        }]);
         assert_eq!(old.preview().rows[0].target.as_deref(), Ok("old-a.jpg"));
         assert_eq!(job.preview().rows[0].target.as_deref(), Ok("new-a.jpg"));
         job.set_override(1, Some("manual.jpg".into()));
@@ -741,7 +795,10 @@ mod tests {
         let report = job.import(&[root.clone(), root.join("a.txt")], false);
         assert_eq!(report.added, 1);
         assert_eq!(report.duplicates, 1);
-        job.set_rules(vec![Entry { enabled: true, rule: Rule::Prefix("keep-".into()) }]);
+        job.set_rules(vec![Entry {
+            enabled: true,
+            rule: Rule::Prefix("keep-".into()),
+        }]);
         let old_id = job.files()[0].id();
         job.select(old_id, false);
         let mut delta = Job::default();
