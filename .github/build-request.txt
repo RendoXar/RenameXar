@@ -1,1 +1,1 @@
-Initial Windows integration and lockfile bootstrap.
+Integration retry: correct Slint modulo syntax after run 49901888880; preserve generated Cargo.lock and dependency cache.

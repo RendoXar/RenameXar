@@ -275,7 +275,7 @@ export component MainWindow inherits Window {
                     vertical-stretch: 1; horizontal-scrollbar-policy: always-off; viewport-width: self.visible-width;
                     for row[index] in root.rows: Rectangle {
                         height: 29px;
-                        background: row.id == root.active-file ? #14343e : (index % 2 == 0 ? Xar.field : #13181d);
+                        background: row.id == root.active-file ? #14343e : (Math.mod(index, 2) == 0 ? Xar.field : #13181d);
                         HorizontalLayout {
                             padding-left: 8px; padding-right: 8px; spacing: 8px;
                             XarCheckBox { width: 64px; checked: row.selected; enabled: root.editable; toggled => { root.select-file(row.id,self.checked); } }
