@@ -1220,7 +1220,7 @@ impl Controller {
                 .files()
                 .iter()
                 .zip(preview.rows)
-                .filter(|(_, r)| r.changed)
+                .filter(|(_, r)| r.selected)
                 .map(|(f, r)| {
                     Ok(RequestedChange {
                         captured: f

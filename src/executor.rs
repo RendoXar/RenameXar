@@ -1,5 +1,4 @@
-//! Windows execution coordinator. Not connected to the public UI until
-//! native validation, startup recovery and history management are ready.
+//! Windows execution coordinator. Native acceptance remains mandatory.
 use crate::planner::{schedule_directory, Change};
 use crate::platform::{reject_reparse_ancestors, Directory, Identity, Stamp};
 use crate::recovery::{Journal, PlannedStep, State};
@@ -56,6 +55,10 @@ pub struct Captured {
 }
 
 impl Captured {
+    pub fn stamp(&self) -> &Stamp {
+        &self.stamp
+    }
+
     pub fn capture(path: &Path) -> io::Result<Self> {
         let absolute = std::path::absolute(path)?;
         reject_reparse_ancestors(&absolute)?;
@@ -165,8 +168,8 @@ pub fn prepare(requests: Vec<RequestedChange>) -> io::Result<Prepared> {
         }
         if c.source != request.target {
             changed += 1;
-            groups.entry(c.directory.clone()).or_default().push(request);
         }
+        groups.entry(c.directory.clone()).or_default().push(request);
     }
     if changed == 0 {
         return Err(invalid("No effective changes"));
@@ -175,12 +178,15 @@ pub fn prepare(requests: Vec<RequestedChange>) -> io::Result<Prepared> {
     for (path, group) in groups {
         let dir = checked_directory(&path, &group[0].captured.directory_id)?;
         let names = snapshot(&path)?;
+        let has_changes = group.iter().any(|r| r.captured.source != r.target);
+        let component_limit = if has_changes { dir.target_limit()? } else { 255 };
+        let namespace: HashSet<_> = names.iter().map(|n| key(n)).collect();
         let mut identities = HashMap::new();
         let mut changes = Vec::new();
         for request in group {
             let c = &request.captured;
             if dir.identity() != &c.directory_id
-                || dir.open_source(&c.source, true)?.stamp()? != c.stamp
+                || dir.open_source(&c.source, c.source != request.target)?.stamp()? != c.stamp
             {
                 return Err(invalid("File changed or is unavailable"));
             }
@@ -193,6 +199,16 @@ pub fn prepare(requests: Vec<RequestedChange>) -> io::Result<Prepared> {
         let planned = schedule_directory(&names, &changes, key)
             .map_err(|e| invalid(format!("Rename conflict: {e:?}")))?;
         for step in planned {
+            dir.validate_target(&step.target, component_limit)?;
+            // A short-name alias or an unmodelled native equivalence may
+            // resolve to an entry even when the conservative snapshot is free.
+            if !namespace.contains(&key(&step.target)) {
+                match fs::symlink_metadata(path.join(&step.target)) {
+                    Ok(_) => return Err(invalid(format!("Unmodelled occupied target: {}", step.target))),
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(error),
+                }
+            }
             let stamp = identities
                 .remove(&step.source)
                 .ok_or_else(|| invalid("Inconsistent source mapping"))?;
@@ -370,6 +386,7 @@ fn run(
     {
         return Err(invalid("Preflight changed; confirmation required again"));
     }
+    drop(fresh);
     let count = prepared.steps.len();
     let (path, mut journal) =
         storage.journal(prepared.steps.iter().map(|s| s.recorded.clone()).collect())?;
@@ -790,6 +807,10 @@ fn review_reverse(state: &State) -> io::Result<(bool, usize, usize)> {
             changed += 1;
         }
         if !snapshots.contains_key(&path) {
+            let component_limit = dir.target_limit()?;
+            for step in state.steps[..effective].iter().filter(|s| directory_path(s) == path) {
+                dir.validate_target(&step.source, component_limit)?;
+            }
             let names = snapshot(&path)?;
             let set: HashSet<_> = names.iter().map(|n| key(n)).collect();
             if set.len() != names.len() {

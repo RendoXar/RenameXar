@@ -14,7 +14,8 @@ use windows_sys::Win32::{
     Foundation::HANDLE,
     Storage::FileSystem::{
         FileIdInfo, FileRenameInfo, GetFileInformationByHandle, GetFileInformationByHandleEx,
-        GetFinalPathNameByHandleW, SetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
+        GetFinalPathNameByHandleW, GetVolumeInformationByHandleW, SetFileInformationByHandle,
+        BY_HANDLE_FILE_INFORMATION, FILE_ADD_FILE, FILE_RENAME_INFO, FILE_TRAVERSE,
         FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
         FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO, FILE_READ_ATTRIBUTES, FILE_SHARE_READ,
         FILE_SHARE_WRITE,
@@ -25,6 +26,29 @@ use windows_sys::Win32::{
 pub struct Identity {
     pub volume: u64,
     pub file: [u8; 16],
+}
+
+#[derive(Debug)]
+struct NativeFailure {
+    api: &'static str,
+    error: io::Error,
+}
+
+impl std::fmt::Display for NativeFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.api, self.error)
+    }
+}
+
+impl std::error::Error for NativeFailure {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.error)
+    }
+}
+
+fn native_error(api: &'static str) -> io::Error {
+    let error = io::Error::last_os_error();
+    io::Error::new(error.kind(), NativeFailure { api, error })
 }
 
 fn handle(file: &File) -> HANDLE {
@@ -58,7 +82,7 @@ fn actual_path(file: &File) -> io::Result<std::path::PathBuf> {
             GetFinalPathNameByHandleW(handle(file), buffer.as_mut_ptr(), buffer.len() as u32, 0)
         } as usize;
         if n == 0 {
-            return Err(io::Error::last_os_error());
+            return Err(native_error("GetFinalPathNameByHandleW"));
         }
         if n < buffer.len() {
             buffer.truncate(n);
@@ -90,7 +114,7 @@ fn information(file: &File) -> io::Result<BY_HANDLE_FILE_INFORMATION> {
     // All fields are integer values; the API initializes them on success.
     let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
     if unsafe { GetFileInformationByHandle(handle(file), &mut info) } == 0 {
-        return Err(io::Error::last_os_error());
+        return Err(native_error("GetFileInformationByHandle"));
     }
     Ok(info)
 }
@@ -106,7 +130,7 @@ fn identity(file: &File) -> io::Result<Identity> {
         )
     } == 0
     {
-        return Err(io::Error::last_os_error());
+        return Err(native_error("GetFileInformationByHandleEx(FileIdInfo)"));
     }
     Ok(Identity {
         volume: info.VolumeSerialNumber,
@@ -149,6 +173,80 @@ impl Directory {
 
     pub fn identity(&self) -> &Identity {
         &self.id
+    }
+
+    /// Check directory access and the actual volume's component limit.
+    /// This does not promise that later ACLs or sharing conditions stay fixed.
+    pub fn target_limit(&self) -> io::Result<usize> {
+        let writable = OpenOptions::new()
+            .access_mode(FILE_READ_ATTRIBUTES | FILE_TRAVERSE | FILE_ADD_FILE)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(&self.path)?;
+        if identity(&writable)? != self.id {
+            return Err(invalid("Target directory identity changed"));
+        }
+        let mut maximum = 0u32;
+        if unsafe {
+            GetVolumeInformationByHandleW(
+                handle(&writable),
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                &mut maximum,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                0,
+            )
+        } == 0
+        {
+            return Err(native_error("GetVolumeInformationByHandleW"));
+        }
+        if maximum == 0 {
+            return Err(invalid("Unknown volume name limit"));
+        }
+        Ok(maximum as usize)
+    }
+
+    pub fn validate_target(&self, target: &str, component_limit: usize) -> io::Result<()> {
+        crate::planner::validate_name(target).map_err(invalid)?;
+        if target.encode_utf16().count() > component_limit
+            || self.path.join(target).as_os_str().encode_wide().count() >= 32767
+        {
+            return Err(invalid("Target exceeds volume or native path limit"));
+        }
+        Ok(())
+    }
+
+    /// Pin the full parent chain for the absolute Win32 target form.
+    /// Open from root to leaf, reject reparse points and deny write/delete
+    /// sharing on each directory object until the native rename returns.
+    fn pin_path(&self) -> io::Result<(std::path::PathBuf, Vec<File>)> {
+        let path = actual_path(&self.file)?;
+        let mut chain: Vec<_> = path.ancestors().filter(|p| p.has_root()).collect();
+        chain.reverse();
+        let mut pins = Vec::with_capacity(chain.len());
+        for entry in chain {
+            let file = OpenOptions::new()
+                .access_mode(FILE_READ_ATTRIBUTES | FILE_TRAVERSE)
+                .share_mode(FILE_SHARE_READ)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(entry)?;
+            let info = information(&file)?;
+            if info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY == 0
+                || info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
+            {
+                return Err(invalid("Unsafe target ancestor"));
+            }
+            pins.push(file);
+        }
+        let leaf = pins.last().ok_or_else(|| invalid("Missing pinned directory"))?;
+        if identity(leaf)? != self.id || actual_path(leaf)? != path
+            || actual_path(&self.file)? != path
+        {
+            return Err(invalid("Target directory path or identity changed"));
+        }
+        Ok((path, pins))
     }
 
     /// Check that the opened file is a regular, single-link directory entry,
@@ -231,7 +329,7 @@ impl Source {
     }
 
     /// Perform only the confirmed single step into a leaf name under the
-    /// held directory handle. Windows refuses an occupied target at the
+    /// verified and pinned directory path. Windows refuses an occupied target at the
     /// operation itself (ReplaceIfExists == FALSE).
     /// Caller must log intent before calling and reconcile actual paths after.
     pub fn rename_no_replace(
@@ -254,31 +352,35 @@ impl Source {
             return Err(invalid("Source type or link count changed"));
         }
         crate::planner::validate_name(target).map_err(invalid)?;
-        let wide: Vec<u16> = std::ffi::OsStr::new(target).encode_wide().collect();
-        // FILE_RENAME_INFO starts with a 4-byte union, HANDLE, byte count,
-        // followed by a variable UTF-16 name. Use native alignment and
-        // explicit zero initialization, including the no-replace flag.
-        #[repr(C)]
-        struct RenameInfo {
-            flags: u32,
-            root: HANDLE,
-            name_length: u32,
-            name: [u16; 1],
+        let (parent, _pins) = directory.pin_path()?;
+        let source_path = actual_path(&self.file)?;
+        if source_path.parent() != Some(parent.as_path()) {
+            return Err(invalid("Source left the confirmed directory"));
+        }
+        // Documented Win32 absolute-path form, still bound to the source
+        // handle. No second attempt and no path-based overwrite fallback.
+        let destination = parent.join(target);
+        let mut wide: Vec<u16> = destination.as_os_str().encode_wide().collect();
+        if wide.len() >= 32767 {
+            return Err(invalid("Native target path too long"));
         }
         let name_bytes = wide.len() * size_of::<u16>();
-        let length = size_of::<RenameInfo>() + name_bytes;
+        wide.push(0);
+        let length = (offset_of!(FILE_RENAME_INFO, FileName)
+            + wide.len() * size_of::<u16>())
+        .max(size_of::<FILE_RENAME_INFO>());
         let mut storage = vec![0usize; length.div_ceil(size_of::<usize>())];
-        let ptr = storage.as_mut_ptr().cast::<RenameInfo>();
+        let ptr = storage.as_mut_ptr().cast::<FILE_RENAME_INFO>();
         unsafe {
-            (*ptr).flags = 0;
-            (*ptr).root = handle(&directory.file);
-            (*ptr).name_length = name_bytes as u32;
+            (*ptr).Anonymous.Flags = 0;
+            (*ptr).RootDirectory = std::ptr::null_mut();
+            (*ptr).FileNameLength = name_bytes as u32;
             std::ptr::copy_nonoverlapping(
                 wide.as_ptr(),
                 storage
                     .as_mut_ptr()
                     .cast::<u8>()
-                    .add(offset_of!(RenameInfo, name))
+                    .add(offset_of!(FILE_RENAME_INFO, FileName))
                     .cast::<u16>(),
                 wide.len(),
             );
@@ -289,9 +391,10 @@ impl Source {
                 length as u32,
             ) == 0
             {
-                return Err(io::Error::last_os_error());
+                return Err(native_error("SetFileInformationByHandle(FileRenameInfo)"));
             }
         }
+        self.verify_location(directory, target)?;
         Ok(())
     }
 }
@@ -299,8 +402,8 @@ impl Source {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn native_no_replace_and_identity_guard() {
+
+    fn fixture() -> std::path::PathBuf {
         let path = std::env::temp_dir().join(format!(
             "renamexar-native-test-{}-{}",
             std::process::id(),
@@ -312,32 +415,89 @@ mod tests {
         std::fs::create_dir(&path).unwrap();
         std::fs::write(path.join("a.txt"), b"original").unwrap();
         std::fs::write(path.join("occupied.txt"), b"untouched").unwrap();
+        std::fs::canonicalize(path).unwrap()
+    }
+
+    fn assert_unchanged(path: &Path) {
+        assert_eq!(std::fs::read(path.join("a.txt")).unwrap(), b"original");
+        assert_eq!(std::fs::read(path.join("occupied.txt")).unwrap(), b"untouched");
+        assert!(!path.join("b.txt").exists());
+    }
+
+    fn clean(path: &Path, name: &str) {
+        std::fs::remove_file(path.join(name)).unwrap();
+        std::fs::remove_file(path.join("occupied.txt")).unwrap();
+        std::fs::remove_dir(path).unwrap();
+    }
+
+    #[test]
+    fn sdk_rename_layout() {
+        assert_eq!(size_of::<FILE_RENAME_INFO>(), 24);
+        assert_eq!(offset_of!(FILE_RENAME_INFO, FileName), 20);
+        assert_eq!(offset_of!(FILE_RENAME_INFO, RootDirectory), 8);
+        assert_eq!(offset_of!(FILE_RENAME_INFO, FileNameLength), 16);
+    }
+
+    #[test]
+    fn native_wrong_identity_rejected_before_mutation() {
+        let path = fixture();
         {
             let directory = Directory::open(&path).unwrap();
             let source = directory.open_source("a.txt", true).unwrap();
+            let before = source.stamp().unwrap();
             let wrong = Identity {
                 volume: 0,
                 file: [0; 16],
             };
-            assert!(source
-                .rename_no_replace(&directory, &wrong, "b.txt")
-                .is_err());
-            assert!(source
+            let error = source.rename_no_replace(&directory, &wrong, "b.txt").unwrap_err();
+            assert_eq!(error.to_string(), "Unconfirmed source or directory identity");
+            assert_eq!(source.stamp().unwrap(), before);
+            assert_unchanged(&path);
+        }
+        clean(&path, "a.txt");
+    }
+
+    #[test]
+    fn native_occupied_target_rejected_without_overwrite() {
+        let path = fixture();
+        {
+            let directory = Directory::open(&path).unwrap();
+            let occupied = directory.open_source("occupied.txt", false).unwrap();
+            let expected = occupied.stamp().unwrap();
+            // The target must not be locked by the test itself.
+            drop(occupied);
+            let source = directory.open_source("a.txt", true).unwrap();
+            let before = source.stamp().unwrap();
+            let error = source
                 .rename_no_replace(&directory, source.identity(), "occupied.txt")
-                .is_err());
-            assert!(!path.join("b.txt").exists());
-            source
-                .rename_no_replace(&directory, source.identity(), "b.txt")
-                .unwrap();
+                .unwrap_err();
+            let native = error
+                .get_ref()
+                .and_then(|e| e.downcast_ref::<NativeFailure>())
+                .expect("Expected native collision, not an earlier unrelated failure");
+            assert_eq!(native.api, "SetFileInformationByHandle(FileRenameInfo)");
+            assert!(matches!(native.error.raw_os_error(), Some(80 | 183)), "{error}");
+            assert_eq!(source.stamp().unwrap(), before);
+            assert_eq!(directory.open_source("occupied.txt", false).unwrap().stamp().unwrap(), expected);
+            assert_unchanged(&path);
+        }
+        clean(&path, "a.txt");
+    }
+
+    #[test]
+    fn native_free_target_preserves_identity_and_bytes() {
+        let path = fixture();
+        {
+            let directory = Directory::open(&path).unwrap();
+            let source = directory.open_source("a.txt", true).unwrap();
+            let before = source.stamp().unwrap();
+            source.rename_no_replace(&directory, source.identity(), "b.txt").unwrap();
+            assert_eq!(source.stamp().unwrap(), before);
+            source.verify_location(&directory, "b.txt").unwrap();
         }
         assert!(!path.join("a.txt").exists());
         assert_eq!(std::fs::read(path.join("b.txt")).unwrap(), b"original");
-        assert_eq!(
-            std::fs::read(path.join("occupied.txt")).unwrap(),
-            b"untouched"
-        );
-        std::fs::remove_file(path.join("b.txt")).unwrap();
-        std::fs::remove_file(path.join("occupied.txt")).unwrap();
-        std::fs::remove_dir(path).unwrap();
+        assert_eq!(std::fs::read(path.join("occupied.txt")).unwrap(), b"untouched");
+        clean(&path, "b.txt");
     }
 }

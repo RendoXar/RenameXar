@@ -244,6 +244,13 @@ impl Job {
         }
         #[cfg(windows)]
         let captured = Some(crate::executor::Captured::capture(&canonical)?);
+        #[cfg(windows)]
+        let (length, created, modified) = {
+            let stamp = captured.as_ref().expect("Captured above").stamp();
+            (stamp.size, filetime(stamp.created), filetime(stamp.written))
+        };
+        #[cfg(not(windows))]
+        let (length, created, modified) = (meta.len(), meta.created().ok(), meta.modified().ok());
         let id = self
             .next_id
             .checked_add(1)
@@ -257,9 +264,9 @@ impl Job {
             path: canonical,
             selected: true,
             target_override: None,
-            length: meta.len(),
-            created: meta.created().ok(),
-            modified: meta.modified().ok(),
+            length,
+            created,
+            modified,
         });
         report.added += 1;
         Ok(())
@@ -496,6 +503,18 @@ pub fn natural_cmp(a: &str, b: &str) -> Ordering {
     (a_bytes.len() - i)
         .cmp(&(b_bytes.len() - j))
         .then_with(|| a.cmp(b))
+}
+
+#[cfg(windows)]
+fn filetime(ticks: u64) -> Option<SystemTime> {
+    const UNIX_TICKS: u64 = 116_444_736_000_000_000;
+    let delta = ticks.abs_diff(UNIX_TICKS);
+    let duration = std::time::Duration::new(delta / 10_000_000, ((delta % 10_000_000) * 100) as u32);
+    if ticks >= UNIX_TICKS {
+        UNIX_EPOCH.checked_add(duration)
+    } else {
+        UNIX_EPOCH.checked_sub(duration)
+    }
 }
 
 /// ISO calendar date in UTC. No timezone dependency or locale-dependent names.
