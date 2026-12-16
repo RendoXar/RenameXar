@@ -126,9 +126,20 @@ impl Controller {
         };
         ui.set_english(prefs.english);
         ui.set_history_limit(prefs.history_limit as i32);
-        if let Some(e) = load_error {
-            ui.set_settings_message(e.clone().into());
-            ui.set_status(e.into());
+        let mut warnings = load_error.into_iter().collect::<Vec<_>>();
+        match settings::remnants() {
+            Ok(paths) if !paths.is_empty() => warnings.push(format!(
+                "{}:\n{}",
+                t(prefs.english, "Erhaltene Einstellungsreste", "Retained settings remnants"),
+                paths.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join("\n")
+            )),
+            Err(error) => warnings.push(error.to_string()),
+            _ => {}
+        }
+        if !warnings.is_empty() {
+            let message = warnings.join("\n");
+            ui.set_settings_message(message.clone().into());
+            ui.set_status(message.into());
         }
         let state = Rc::new(RefCell::new(Self {
             ui: ui.as_weak(),
@@ -601,7 +612,7 @@ impl Controller {
         if ui.get_busy() {
             return false;
         }
-        match settings::save(&next) {
+        match settings::save_if_current(&self.prefs, &next) {
             Ok(()) => {
                 self.prefs = next;
                 ui.set_english(self.prefs.english);
@@ -647,15 +658,26 @@ impl Controller {
         }
     }
     fn reset_settings(&mut self) {
-        if self.save_prefs(Settings::default()) {
-            if let Some(ui) = self.ui.upgrade() {
+        let Some(ui) = self.ui.upgrade() else { return; };
+        if ui.get_busy() || !ui.get_settings_open() { return; }
+        match settings::reset() {
+            Ok(backup) => {
+                self.prefs = Settings::default();
+                ui.set_english(self.prefs.english);
+                ui.set_history_limit(self.prefs.history_limit as i32);
                 ui.set_profile_index(0);
                 ui.set_profile_name("".into());
+                let message = match backup {
+                    Some(path) => format!("Beschädigte Einstellungen gesichert:\n{}", path.display()),
+                    None => "Einstellungen zurückgesetzt".to_owned(),
+                };
+                ui.set_settings_message(message.into());
+                if self.draft_error.is_none() {
+                    self.load_editor();
+                }
+                self.refresh();
             }
-            if self.draft_error.is_none() {
-                self.load_editor();
-            }
-            self.refresh();
+            Err(error) => ui.set_settings_message(error.to_string().into()),
         }
     }
     fn profile_command(&mut self, command: i32, index: i32, name: SharedString) {
@@ -980,7 +1002,7 @@ impl Controller {
         let UpdateState::Ready(package) = &self.update else {
             return;
         };
-        let result = settings::save(&self.prefs)
+        let result = settings::save_if_current(&self.prefs, &self.prefs)
             .map_err(|e| e.to_string())
             .and_then(|_| updater_core::stage(package, self.english()).map_err(|e| e.to_string()));
         match result {

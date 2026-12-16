@@ -84,7 +84,7 @@ impl Instance {
             Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS},
             System::Threading::CreateMutexW,
         };
-        let name: Vec<u16> = "Local\\RendoXar.RenameXar"
+        let name: Vec<u16> = "Global\\RendoXar.RenameXar"
             .encode_utf16()
             .chain(std::iter::once(0))
             .collect();

@@ -374,7 +374,8 @@ export component MainWindow inherits Window {
                     HorizontalLayout {
                         height: 32px;
                         Label {text: root.english ? "Completed jobs retained" : "Abgeschlossene Aufträge"; horizontal-stretch: 1;}
-                        ComboBox {model: ["20","50","100"]; width: 160px; current-index: root.history-limit == 100 ? 2 : (root.history-limit == 50 ? 1 : 0); selected(value) => {root.history-limit-changed(self.current-index == 2 ? 100 : (self.current-index == 1 ? 50 : 20));}}
+                        Label {text: (root.english ? "Current: " : "Aktuell: ") + root.history-limit; color: Xar.muted; width: 94px;}
+                        ComboBox {model: [root.english ? "Change..." : "Ändern...","20","50","100"]; width: 130px; current-index: 0; selected(value) => {if self.current-index > 0 {root.history-limit-changed(self.current-index == 3 ? 100 : (self.current-index == 2 ? 50 : 20)); self.current-index = 0;}}}
                     }
                     Label {text: root.english ? "Unresolved jobs are never removed." : "Offene Wiederherstellungen werden niemals entfernt."; color: Xar.muted; wrap: word-wrap;}
                     Rectangle {vertical-stretch: 1;}
@@ -410,7 +411,7 @@ export component MainWindow inherits Window {
                     }
                     if !root.update-allowed: Label {text: root.english ? "Clear the working list and resolve recovery before installing." : "Vor Installation Arbeitsliste leeren und Wiederherstellungen klären."; color: Xar.warning; wrap: word-wrap; height: 34px;}
                     if !root.reset-confirm: Action {label: root.english ? "Reset preferences" : "Einstellungen zurücksetzen"; width: 220px; clicked => {root.reset-confirm = true;}}
-                    if root.reset-confirm: Label {text: root.english ? "Reset preferences and saved profiles? History and recovery are preserved." : "Einstellungen und gespeicherte Profile zurücksetzen? Verlauf und Wiederherstellung bleiben erhalten."; wrap: word-wrap; vertical-stretch: 1;}
+                    if root.reset-confirm: Label {text: root.english ? "Reset preferences and saved profiles? Damaged settings are backed up. History and recovery are preserved." : "Einstellungen und gespeicherte Profile zurücksetzen? Defekte Einstellungen werden gesichert. Verlauf und Wiederherstellung bleiben erhalten."; wrap: word-wrap; vertical-stretch: 1;}
                     if root.reset-confirm: HorizontalLayout {
                         Action {label: root.english ? "Cancel" : "Abbrechen"; width: 94px; clicked => {root.reset-confirm = false;}}
                         Action {label: root.english ? "Confirm reset" : "Reset bestätigen"; width: 156px; clicked => {root.reset-settings();root.reset-confirm = false;}}
