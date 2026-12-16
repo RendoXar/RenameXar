@@ -9,10 +9,23 @@ pub fn validate_name(name: &str) -> Result<(), &'static str> {
     if name.encode_utf16().count() > 255 {
         return Err("Name too long");
     }
-    let base = name.split('.').next().unwrap_or("").trim_end_matches(' ').to_uppercase();
-    if matches!(base.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
-        || ["COM", "LPT"].iter().any(|p| base.strip_prefix(p).is_some_and(|s| matches!(s, "1"|"2"|"3"|"4"|"5"|"6"|"7"|"8"|"9"|"¹"|"²"|"³")))
-    {
+    let base = name
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .trim_end_matches(' ')
+        .to_uppercase();
+    if matches!(
+        base.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) || ["COM", "LPT"].iter().any(|p| {
+        base.strip_prefix(p).is_some_and(|s| {
+            matches!(
+                s,
+                "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+            )
+        })
+    }) {
         return Err("Reserved Windows name");
     }
     Ok(())
@@ -23,14 +36,25 @@ mod tests {
     use super::*;
     #[test]
     fn invalid_names() {
-        for name in ["", ".", "..", "a/b", "a\\b", "CON.txt", "com¹.jpg", "LPT9", "NUL .txt", "foo.", "foo "] {
+        for name in [
+            "",
+            ".",
+            "..",
+            "a/b",
+            "a\\b",
+            "CON.txt",
+            "com¹.jpg",
+            "LPT9",
+            "NUL .txt",
+            "foo.",
+            "foo ",
+        ] {
             assert!(validate_name(name).is_err(), "{name}");
         }
         assert!(validate_name("Grüße 🌅.jpg").is_ok());
         assert!(validate_name(&"a".repeat(256)).is_err());
     }
 }
-
 
 /// Pure directory-local scheduling model. The caller must supply a complete,
 /// fresh directory snapshot and an equivalence key for the namespace.
@@ -134,9 +158,7 @@ pub fn schedule_directory(
             let change = &work[i];
             let from = key(&change.source);
             let to = key(&change.target);
-            if occupied.contains_key(&to)
-                || occupied.get(&from) != Some(&change.source)
-            {
+            if occupied.contains_key(&to) || occupied.get(&from) != Some(&change.source) {
                 return Err(PlanError::InconsistentState);
             }
             occupied.remove(&from);
@@ -204,7 +226,10 @@ mod scheduling_tests {
     }
 
     fn plan(names: &[&str], changes: &[Change]) -> Result<Vec<Step>, PlanError> {
-        let snapshot = names.iter().map(|name| (*name).to_owned()).collect::<Vec<_>>();
+        let snapshot = names
+            .iter()
+            .map(|name| (*name).to_owned())
+            .collect::<Vec<_>>();
         schedule_directory(&snapshot, changes, str::to_ascii_lowercase)
     }
 
@@ -223,9 +248,13 @@ mod scheduling_tests {
             state.insert(to, (identity, step.target.clone()));
         }
         for original in names {
-            let expected = changes.iter().find(|c| c.source.as_str() == *original)
+            let expected = changes
+                .iter()
+                .find(|c| c.source.as_str() == *original)
                 .map_or(*original, |c| c.target.as_str());
-            let actual = state.get(&expected.to_ascii_lowercase()).expect("final name");
+            let actual = state
+                .get(&expected.to_ascii_lowercase())
+                .expect("final name");
             assert_eq!(actual.0.as_str(), *original);
             assert_eq!(actual.1.as_str(), expected);
         }
@@ -244,7 +273,13 @@ mod scheduling_tests {
 
     #[test]
     fn swaps_cycles_and_case_only_changes() {
-        let names = ["a", "b", "c", "Photo.JPG", ".renamexar-0000000000000001.tmp"];
+        let names = [
+            "a",
+            "b",
+            "c",
+            "Photo.JPG",
+            ".renamexar-0000000000000001.tmp",
+        ];
         let changes = [
             change("a", "b"),
             change("b", "c"),

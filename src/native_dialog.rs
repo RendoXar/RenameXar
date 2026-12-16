@@ -151,8 +151,17 @@ pub fn helper_mode() {
         let paths = match kind {
             "files" => picker.pick_files().unwrap_or_default(),
             "folder" => picker.pick_folder().into_iter().collect(),
-            "profile-import" => picker.add_filter("RenameXar JSON", &["json"]).pick_file().into_iter().collect(),
-            "profile-export" => picker.add_filter("RenameXar JSON", &["json"]).set_file_name("RenameXar-profile.json").save_file().into_iter().collect(),
+            "profile-import" => picker
+                .add_filter("RenameXar JSON", &["json"])
+                .pick_file()
+                .into_iter()
+                .collect(),
+            "profile-export" => picker
+                .add_filter("RenameXar JSON", &["json"])
+                .set_file_name("RenameXar-profile.json")
+                .save_file()
+                .into_iter()
+                .collect(),
             _ => return Err("Invalid dialog kind".into()),
         };
         let bytes = encode(&paths)?;

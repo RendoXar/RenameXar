@@ -23,14 +23,28 @@ pub struct FileEntry {
 }
 
 impl FileEntry {
-    pub fn id(&self) -> u64 { self.id }
-    pub fn path(&self) -> &Path { &self.path }
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
     #[cfg(windows)]
-    pub fn captured(&self) -> Option<&crate::executor::Captured> { self.captured.as_ref() }
-    pub fn selected(&self) -> bool { self.selected }
-    pub fn length(&self) -> u64 { self.length }
-    pub fn created(&self) -> Option<SystemTime> { self.created }
-    pub fn modified(&self) -> Option<SystemTime> { self.modified }
+    pub fn captured(&self) -> Option<&crate::executor::Captured> {
+        self.captured.as_ref()
+    }
+    pub fn selected(&self) -> bool {
+        self.selected
+    }
+    pub fn length(&self) -> u64 {
+        self.length
+    }
+    pub fn created(&self) -> Option<SystemTime> {
+        self.created
+    }
+    pub fn modified(&self) -> Option<SystemTime> {
+        self.modified
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -81,7 +95,13 @@ pub struct ImportReport {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SortBy { Name, Extension, Size, Created, Modified }
+pub enum SortBy {
+    Name,
+    Extension,
+    Size,
+    Created,
+    Modified,
+}
 
 #[derive(Default)]
 pub struct Job {
@@ -110,7 +130,11 @@ fn is_reparse(meta: &Metadata) -> bool {
 fn inspect_path(path: &Path) -> io::Result<Metadata> {
     // Reject links in the entire supplied path, not only its final entry.
     // These are import-time checks, not a race-free filesystem guarantee.
-    for parent in path.ancestors().skip(1).filter(|p| p.has_root() && !p.as_os_str().is_empty()) {
+    for parent in path
+        .ancestors()
+        .skip(1)
+        .filter(|p| p.has_root() && !p.as_os_str().is_empty())
+    {
         if is_reparse(&fs::symlink_metadata(parent)?) {
             return Err(io::Error::other("Reparse ancestor is not supported"));
         }
@@ -123,8 +147,12 @@ fn inspect_path(path: &Path) -> io::Result<Metadata> {
 }
 
 impl Job {
-    pub fn files(&self) -> &[FileEntry] { &self.files }
-    pub fn rules(&self) -> &[Entry] { &self.rules }
+    pub fn files(&self) -> &[FileEntry] {
+        &self.files
+    }
+    pub fn rules(&self) -> &[Entry] {
+        &self.rules
+    }
     pub fn set_rules(&mut self, rules: Vec<Entry>) {
         self.rules = rules;
     }
@@ -132,7 +160,8 @@ impl Job {
         self.numbering = numbering;
     }
     pub fn set_filter(&mut self, extension: Option<&str>) {
-        self.extension_filter = extension.filter(|s| !s.is_empty())
+        self.extension_filter = extension
+            .filter(|s| !s.is_empty())
             .map(|s| s.strip_prefix('.').unwrap_or(s).to_lowercase());
     }
 
@@ -141,12 +170,22 @@ impl Job {
     /// Explicit file inputs are always allowed independently of the view filter.
     pub fn import(&mut self, inputs: &[PathBuf], recursive: bool) -> ImportReport {
         let mut report = ImportReport::default();
-        let mut stack: Vec<(PathBuf, bool)> = inputs.iter().rev()
-            .map(|p| (p.clone(), true)).collect();
+        let mut stack: Vec<(PathBuf, bool)> =
+            inputs.iter().rev().map(|p| (p.clone(), true)).collect();
         let mut visited = HashSet::new();
         while let Some((path, explicit)) = stack.pop() {
-            if let Err(e) = self.import_one(&path, explicit, recursive, &mut stack, &mut visited, &mut report) {
-                report.issues.push(ImportIssue { path, message: e.to_string() });
+            if let Err(e) = self.import_one(
+                &path,
+                explicit,
+                recursive,
+                &mut stack,
+                &mut visited,
+                &mut report,
+            ) {
+                report.issues.push(ImportIssue {
+                    path,
+                    message: e.to_string(),
+                });
             }
         }
         report
@@ -181,10 +220,13 @@ impl Job {
                     }),
                 }
             }
-            children.sort_by(|a, b| natural_cmp(
-                &a.file_name().unwrap_or_default().to_string_lossy(),
-                &b.file_name().unwrap_or_default().to_string_lossy(),
-            ).then_with(|| a.cmp(b)));
+            children.sort_by(|a, b| {
+                natural_cmp(
+                    &a.file_name().unwrap_or_default().to_string_lossy(),
+                    &b.file_name().unwrap_or_default().to_string_lossy(),
+                )
+                .then_with(|| a.cmp(b))
+            });
             stack.extend(children.into_iter().rev().map(|p| (p, false)));
             return Ok(());
         }
@@ -202,7 +244,10 @@ impl Job {
         }
         #[cfg(windows)]
         let captured = Some(crate::executor::Captured::capture(&canonical)?);
-        let id = self.next_id.checked_add(1).ok_or_else(|| io::Error::other("File ID exhausted"))?;
+        let id = self
+            .next_id
+            .checked_add(1)
+            .ok_or_else(|| io::Error::other("File ID exhausted"))?;
         self.next_id = id;
         self.paths.insert(canonical.clone());
         self.files.push(FileEntry {
@@ -268,19 +313,38 @@ impl Job {
     }
 
     pub fn sort(&mut self, field: SortBy, descending: bool) {
-        self.files.sort_by(|a,b| {
+        self.files.sort_by(|a, b| {
             let order = match field {
                 SortBy::Name => Ordering::Equal,
-                SortBy::Extension => a.path.extension().unwrap_or_default().to_string_lossy().to_lowercase()
-                    .cmp(&b.path.extension().unwrap_or_default().to_string_lossy().to_lowercase()),
+                SortBy::Extension => a
+                    .path
+                    .extension()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .to_lowercase()
+                    .cmp(
+                        &b.path
+                            .extension()
+                            .unwrap_or_default()
+                            .to_string_lossy()
+                            .to_lowercase(),
+                    ),
                 SortBy::Size => a.length.cmp(&b.length),
                 SortBy::Created => a.created.cmp(&b.created),
                 SortBy::Modified => a.modified.cmp(&b.modified),
-            }.then_with(|| natural_cmp(
-                &a.path.file_name().unwrap_or_default().to_string_lossy(),
-                &b.path.file_name().unwrap_or_default().to_string_lossy(),
-            ).then_with(|| a.path.cmp(&b.path)));
-            if descending { order.reverse() } else { order }
+            }
+            .then_with(|| {
+                natural_cmp(
+                    &a.path.file_name().unwrap_or_default().to_string_lossy(),
+                    &b.path.file_name().unwrap_or_default().to_string_lossy(),
+                )
+                .then_with(|| a.path.cmp(&b.path))
+            });
+            if descending {
+                order.reverse()
+            } else {
+                order
+            }
         });
     }
 
@@ -298,18 +362,28 @@ impl Job {
     /// Unselected rows never participate in a rename or consume a number.
     pub fn preview(&self) -> Preview {
         let engine = Engine::new(&self.rules);
-        let mut out = Preview { rule_error: engine.as_ref().err().cloned(), ..Preview::default() };
+        let mut out = Preview {
+            rule_error: engine.as_ref().err().cloned(),
+            ..Preview::default()
+        };
         let mut global = 0usize;
         let mut folders: HashMap<&Path, usize> = HashMap::new();
         for file in &self.files {
             let name = file.path.file_name().and_then(|n| n.to_str());
-            let original = file.path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            let original = file
+                .path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned();
             let shown = visible(&file.path, self.extension_filter.as_deref());
             let target = if !file.selected {
                 Ok(original.clone())
             } else {
                 out.selected += 1;
-                if !shown { out.hidden_selected += 1; }
+                if !shown {
+                    out.hidden_selected += 1;
+                }
                 let parent = file.path.parent().unwrap_or(Path::new(""));
                 let index = match self.numbering {
                     Numbering::Global => {
@@ -330,24 +404,40 @@ impl Job {
                 // Preserve the actual path even when a leaf cannot be converted
                 // to Unicode; block it rather than rename a lossy substitute.
                 (|| {
-                    let name = name.ok_or("Filename cannot be represented losslessly in the rule engine")?;
+                    let name =
+                        name.ok_or("Filename cannot be represented losslessly in the rule engine")?;
                     let engine = engine.as_ref().map_err(Clone::clone)?;
                     validate_name(name).map_err(str::to_owned)?;
                     let value = match &file.target_override {
                         Some(value) => value.clone(),
-                        None => engine.apply(name, &Context {
-                            index, folder, created: &created, modified: &modified,
-                        })?,
+                        None => engine.apply(
+                            name,
+                            &Context {
+                                index,
+                                folder,
+                                created: &created,
+                                modified: &modified,
+                            },
+                        )?,
                     };
                     validate_name(&value).map_err(str::to_owned)?;
                     Ok(value)
                 })()
             };
             let changed = file.selected && target.as_ref().is_ok_and(|s| s != &original);
-            if file.selected && target.is_err() { out.invalid_selected += 1; }
-            if changed { out.changes += 1; }
+            if file.selected && target.is_err() {
+                out.invalid_selected += 1;
+            }
+            if changed {
+                out.changes += 1;
+            }
             out.rows.push(PreviewRow {
-                id: file.id, original, target, selected: file.selected, visible: shown, changed,
+                id: file.id,
+                original,
+                target,
+                selected: file.selected,
+                visible: shown,
+                changed,
             });
         }
         out
@@ -355,8 +445,11 @@ impl Job {
 }
 
 fn visible(path: &Path, filter: Option<&str>) -> bool {
-    filter.is_none_or(|f| path.extension().and_then(|s| s.to_str())
-        .is_some_and(|ext| ext.to_lowercase() == f))
+    filter.is_none_or(|f| {
+        path.extension()
+            .and_then(|s| s.to_str())
+            .is_some_and(|ext| ext.to_lowercase() == f)
+    })
 }
 
 /// Compare runs of ASCII digits by significant length then value, avoiding
@@ -369,25 +462,40 @@ pub fn natural_cmp(a: &str, b: &str) -> Ordering {
     let (mut i, mut j) = (0, 0);
     while i < a_bytes.len() && j < b_bytes.len() {
         if a_bytes[i].is_ascii_digit() && b_bytes[j].is_ascii_digit() {
-            let a_end = i + a_bytes[i..].iter().take_while(|c| c.is_ascii_digit()).count();
-            let b_end = j + b_bytes[j..].iter().take_while(|c| c.is_ascii_digit()).count();
+            let a_end = i + a_bytes[i..]
+                .iter()
+                .take_while(|c| c.is_ascii_digit())
+                .count();
+            let b_end = j + b_bytes[j..]
+                .iter()
+                .take_while(|c| c.is_ascii_digit())
+                .count();
             let ar = &a_bytes[i..a_end];
             let br = &b_bytes[j..b_end];
             let av = &ar[ar.iter().take_while(|c| **c == b'0').count()..];
             let bv = &br[br.iter().take_while(|c| **c == b'0').count()..];
-            let cmp = av.len().cmp(&bv.len()).then_with(|| av.cmp(bv))
+            let cmp = av
+                .len()
+                .cmp(&bv.len())
+                .then_with(|| av.cmp(bv))
                 .then_with(|| ar.len().cmp(&br.len()));
-            if cmp != Ordering::Equal { return cmp; }
+            if cmp != Ordering::Equal {
+                return cmp;
+            }
             i = a_end;
             j = b_end;
         } else {
             let cmp = a_bytes[i].cmp(&b_bytes[j]);
-            if cmp != Ordering::Equal { return cmp; }
+            if cmp != Ordering::Equal {
+                return cmp;
+            }
             i += 1;
             j += 1;
         }
     }
-    (a_bytes.len() - i).cmp(&(b_bytes.len() - j)).then_with(|| a.cmp(b))
+    (a_bytes.len() - i)
+        .cmp(&(b_bytes.len() - j))
+        .then_with(|| a.cmp(b))
 }
 
 /// ISO calendar date in UTC. No timezone dependency or locale-dependent names.
@@ -395,18 +503,27 @@ pub fn natural_cmp(a: &str, b: &str) -> Ordering {
 pub fn date_utc(time: SystemTime) -> String {
     let seconds = match time.duration_since(UNIX_EPOCH) {
         Ok(d) => i128::from(d.as_secs()),
-        Err(e) => -i128::from(e.duration().as_secs()) - if e.duration().subsec_nanos() != 0 { 1 } else { 0 },
+        Err(e) => {
+            -i128::from(e.duration().as_secs())
+                - if e.duration().subsec_nanos() != 0 {
+                    1
+                } else {
+                    0
+                }
+        }
     };
     let z = seconds.div_euclid(86400) + 719468;
     let era = z.div_euclid(146097);
     let doe = z - era * 146097;
-    let yoe = (doe - doe/1460 + doe/36524 - doe/146096)/365;
-    let mut year = yoe + era*400;
-    let doy = doe - (365*yoe + yoe/4 - yoe/100);
-    let mp = (5*doy + 2)/153;
-    let day = doy - (153*mp+2)/5 + 1;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let mut year = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
     let month = mp + if mp < 10 { 3 } else { -9 };
-    if month <= 2 { year += 1; }
+    if month <= 2 {
+        year += 1;
+    }
     format!("{year:04}-{month:02}-{day:02}")
 }
 
@@ -420,22 +537,55 @@ mod tests {
             id,
             #[cfg(windows)]
             captured: None,
-            path: PathBuf::from(path), selected: true, target_override: None,
-            length: 10, created: Some(UNIX_EPOCH), modified: Some(UNIX_EPOCH),
+            path: PathBuf::from(path),
+            selected: true,
+            target_override: None,
+            length: 10,
+            created: Some(UNIX_EPOCH),
+            modified: Some(UNIX_EPOCH),
         }
     }
 
     #[test]
     fn natural_order_has_no_number_overflow() {
-        let mut names = ["File10", "File2", "File1", "File0002", "File99999999999999999999999999999"];
-        names.sort_by(|a,b| natural_cmp(a,b));
-        assert_eq!(names, ["File1", "File2", "File0002", "File10", "File99999999999999999999999999999"]);
+        let mut names = [
+            "File10",
+            "File2",
+            "File1",
+            "File0002",
+            "File99999999999999999999999999999",
+        ];
+        names.sort_by(|a, b| natural_cmp(a, b));
+        assert_eq!(
+            names,
+            [
+                "File1",
+                "File2",
+                "File0002",
+                "File10",
+                "File99999999999999999999999999999"
+            ]
+        );
     }
 
     #[test]
     fn hidden_selection_keeps_numbering_and_filter_is_view_only() {
-        let mut job = Job { files: vec![row(1, "folder/a.jpg"),row(2,"folder/b.png"),row(3,"other/c.jpg")], ..Job::default() };
-        job.set_rules(vec![Entry {enabled: true, rule: Rule::Number {start: 1, step: 1, digits: 3}}]);
+        let mut job = Job {
+            files: vec![
+                row(1, "folder/a.jpg"),
+                row(2, "folder/b.png"),
+                row(3, "other/c.jpg"),
+            ],
+            ..Job::default()
+        };
+        job.set_rules(vec![Entry {
+            enabled: true,
+            rule: Rule::Number {
+                start: 1,
+                step: 1,
+                digits: 3,
+            },
+        }]);
         job.set_filter(Some("jpg"));
         let p = job.preview();
         assert_eq!(p.hidden_selected, 1);
@@ -449,34 +599,53 @@ mod tests {
 
     #[test]
     fn override_and_invalid_rule_block_preflight() {
-        let mut job = Job { files: vec![row(1, "folder/a.jpg")], ..Job::default() };
+        let mut job = Job {
+            files: vec![row(1, "folder/a.jpg")],
+            ..Job::default()
+        };
         job.set_override(1, Some("NUL.txt".into()));
         assert!(!job.preview().can_check());
         job.set_override(1, Some("b.jpg".into()));
         assert!(job.preview().can_check());
-        job.set_rules(vec![Entry {enabled: true, rule: Rule::Regex {pattern: "[".into(),replacement: "".into()}}]);
+        job.set_rules(vec![Entry {
+            enabled: true,
+            rule: Rule::Regex {
+                pattern: "[".into(),
+                replacement: "".into(),
+            },
+        }]);
         assert!(!job.preview().can_check());
     }
 
     #[test]
     fn utc_dates() {
         assert_eq!(date_utc(UNIX_EPOCH), "1970-01-01");
-        assert_eq!(date_utc(UNIX_EPOCH - std::time::Duration::from_secs(1)), "1969-12-31");
-        assert_eq!(date_utc(UNIX_EPOCH + std::time::Duration::from_secs(951782400)), "2000-02-29");
+        assert_eq!(
+            date_utc(UNIX_EPOCH - std::time::Duration::from_secs(1)),
+            "1969-12-31"
+        );
+        assert_eq!(
+            date_utc(UNIX_EPOCH + std::time::Duration::from_secs(951782400)),
+            "2000-02-29"
+        );
     }
 
     #[test]
     fn import_deduplicates_and_clear_never_deletes_files() {
         let root = std::env::temp_dir().join(format!(
             "renamexar-import-test-{}-{}",
-            std::process::id(), SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
         ));
         fs::create_dir(&root).unwrap();
         fs::create_dir(root.join("sub")).unwrap();
         fs::write(root.join("a.txt"), b"a").unwrap();
         fs::write(root.join("sub/b.txt"), b"b").unwrap();
         let mut job = Job::default();
-        let report = job.import(&[root.clone(),root.join("a.txt")], false);
+        let report = job.import(&[root.clone(), root.join("a.txt")], false);
         assert_eq!(report.added, 1);
         assert_eq!(report.duplicates, 1);
         let report = job.import(std::slice::from_ref(&root), true);

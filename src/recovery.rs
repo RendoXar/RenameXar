@@ -24,13 +24,26 @@ pub struct PlannedStep {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Record {
-    Plan { schema: u32, steps: Vec<PlannedStep> },
-    Intent { index: usize },
-    Applied { index: usize },
+    Plan {
+        schema: u32,
+        steps: Vec<PlannedStep>,
+    },
+    Intent {
+        index: usize,
+    },
+    Applied {
+        index: usize,
+    },
     Complete,
-    Rollback { applied: usize },
-    UndoIntent { index: usize },
-    UndoApplied { index: usize },
+    Rollback {
+        applied: usize,
+    },
+    UndoIntent {
+        index: usize,
+    },
+    UndoApplied {
+        index: usize,
+    },
     Restored,
 }
 
@@ -50,37 +63,70 @@ fn invalid(message: &'static str) -> io::Error {
 
 impl State {
     fn new(steps: Vec<PlannedStep>) -> io::Result<Self> {
-        if steps.is_empty() || steps.iter().any(|s| {
-            s.directory.is_empty()
-                || s.directory.contains(&0)
-                || crate::planner::validate_name(&s.source).is_err()
-                || crate::planner::validate_name(&s.target).is_err()
-                || s.source == s.target
-        }) {
+        if steps.is_empty()
+            || steps.iter().any(|s| {
+                s.directory.is_empty()
+                    || s.directory.contains(&0)
+                    || crate::planner::validate_name(&s.source).is_err()
+                    || crate::planner::validate_name(&s.target).is_err()
+                    || s.source == s.target
+            })
+        {
             return Err(invalid("Invalid recovery plan"));
         }
         validate_sequence(&steps)?;
-        Ok(Self { steps, applied: 0, pending_intent: false, complete: false, rolling_back: false, restored: false })
+        Ok(Self {
+            steps,
+            applied: 0,
+            pending_intent: false,
+            complete: false,
+            rolling_back: false,
+            restored: false,
+        })
     }
 
     fn accepts(&self, record: &Record) -> bool {
-        if self.restored { return false; }
+        if self.restored {
+            return false;
+        }
         match record {
             Record::Rollback { applied } => {
-                !self.rolling_back && (*applied == self.applied
-                    || (self.pending_intent && self.applied.checked_add(1) == Some(*applied)))
+                !self.rolling_back
+                    && (*applied == self.applied
+                        || (self.pending_intent && self.applied.checked_add(1) == Some(*applied)))
                     && *applied <= self.steps.len()
             }
-            Record::UndoIntent { index } => self.rolling_back && !self.pending_intent
-                && self.applied.checked_sub(1) == Some(*index),
-            Record::UndoApplied { index } => self.rolling_back && self.pending_intent
-                && self.applied.checked_sub(1) == Some(*index),
+            Record::UndoIntent { index } => {
+                self.rolling_back
+                    && !self.pending_intent
+                    && self.applied.checked_sub(1) == Some(*index)
+            }
+            Record::UndoApplied { index } => {
+                self.rolling_back
+                    && self.pending_intent
+                    && self.applied.checked_sub(1) == Some(*index)
+            }
             Record::Restored => self.rolling_back && !self.pending_intent && self.applied == 0,
-            Record::Intent { index } => !self.complete && !self.rolling_back && !self.pending_intent
-                && *index == self.applied && *index < self.steps.len(),
-            Record::Applied { index } => !self.complete && !self.rolling_back && self.pending_intent
-                && *index == self.applied && *index < self.steps.len(),
-            Record::Complete => !self.complete && !self.rolling_back && !self.pending_intent && self.applied == self.steps.len(),
+            Record::Intent { index } => {
+                !self.complete
+                    && !self.rolling_back
+                    && !self.pending_intent
+                    && *index == self.applied
+                    && *index < self.steps.len()
+            }
+            Record::Applied { index } => {
+                !self.complete
+                    && !self.rolling_back
+                    && self.pending_intent
+                    && *index == self.applied
+                    && *index < self.steps.len()
+            }
+            Record::Complete => {
+                !self.complete
+                    && !self.rolling_back
+                    && !self.pending_intent
+                    && self.applied == self.steps.len()
+            }
             Record::Plan { .. } => false,
         }
     }
@@ -93,9 +139,17 @@ impl State {
                 self.pending_intent = false;
             }
             Record::Complete => self.complete = true,
-            Record::Rollback { applied } => { self.applied = *applied; self.pending_intent = false; self.complete = false; self.rolling_back = true; }
+            Record::Rollback { applied } => {
+                self.applied = *applied;
+                self.pending_intent = false;
+                self.complete = false;
+                self.rolling_back = true;
+            }
             Record::UndoIntent { .. } => self.pending_intent = true,
-            Record::UndoApplied { .. } => { self.applied -= 1; self.pending_intent = false; }
+            Record::UndoApplied { .. } => {
+                self.applied -= 1;
+                self.pending_intent = false;
+            }
             Record::Restored => self.restored = true,
             Record::Plan { .. } => unreachable!(),
         }
@@ -121,16 +175,25 @@ impl Journal {
     /// create_new never replaces an existing recovery file.
     pub fn create(path: &Path, steps: Vec<PlannedStep>) -> io::Result<Self> {
         let state = State::new(steps)?;
-        let bytes = encode(&Record::Plan { schema: 3, steps: state.steps.clone() })?;
+        let bytes = encode(&Record::Plan {
+            schema: 3,
+            steps: state.steps.clone(),
+        })?;
         // Bound the entire record stream before touching user files.
-        let upper_bound = (bytes.len() as u64).saturating_add((state.steps.len() as u64).saturating_mul(256)).saturating_add(128);
+        let upper_bound = (bytes.len() as u64)
+            .saturating_add((state.steps.len() as u64).saturating_mul(256))
+            .saturating_add(128);
         if upper_bound > MAX_JOURNAL_BYTES {
             return Err(invalid("Recovery plan exceeds supported journal size"));
         }
         let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
         file.write_all(&bytes)?;
         file.sync_all()?;
-        Ok(Self { file, state, failed: false })
+        Ok(Self {
+            file,
+            state,
+            failed: false,
+        })
     }
 
     /// Open an existing validated journal without truncating it. Caller
@@ -139,11 +202,21 @@ impl Journal {
     pub(crate) fn reopen(path: &Path, expected: &State) -> io::Result<Self> {
         use std::os::windows::fs::OpenOptionsExt;
         // Allow other readers, but no other writer or deleter while open.
-        let mut file = OpenOptions::new().read(true).append(true)
-            .share_mode(1).custom_flags(0x0020_0000).open(path)?;
+        let mut file = OpenOptions::new()
+            .read(true)
+            .append(true)
+            .share_mode(1)
+            .custom_flags(0x0020_0000)
+            .open(path)?;
         let state = read_state(&mut file)?;
-        if &state != expected { return Err(invalid("Journal changed since review")); }
-        Ok(Self { file, state, failed: false })
+        if &state != expected {
+            return Err(invalid("Journal changed since review"));
+        }
+        Ok(Self {
+            file,
+            state,
+            failed: false,
+        })
     }
 
     pub fn state(&self) -> &State {
@@ -157,7 +230,11 @@ impl Journal {
         let bytes = encode(&record)?;
         // After any failed write or sync the on-disk state is uncertain.
         // Never permit another operation through this journal instance.
-        if let Err(error) = self.file.write_all(&bytes).and_then(|_| self.file.sync_all()) {
+        if let Err(error) = self
+            .file
+            .write_all(&bytes)
+            .and_then(|_| self.file.sync_all())
+        {
             self.failed = true;
             return Err(error);
         }
@@ -205,7 +282,9 @@ fn read_state(reader: impl Read) -> io::Result<State> {
         return Err(invalid("Oversized or incomplete recovery record"));
     }
     let text = std::str::from_utf8(&bytes).map_err(io::Error::other)?;
-    let mut records = text.lines().map(|line| serde_json::from_str::<Record>(line).map_err(io::Error::other));
+    let mut records = text
+        .lines()
+        .map(|line| serde_json::from_str::<Record>(line).map_err(io::Error::other));
     let mut state = match records.next().transpose()? {
         Some(Record::Plan { schema: 2, steps }) => State::new(steps)?,
         _ => return Err(invalid("Missing or unsupported recovery plan")),
@@ -224,14 +303,25 @@ fn read_state(reader: impl Read) -> io::Result<State> {
 mod tests {
     use super::*;
     fn fixture() -> (std::path::PathBuf, PlannedStep) {
-        let path = std::env::temp_dir().join(format!("renamexar-journal-test-{}-{}.jsonl",
-            std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let path = std::env::temp_dir().join(format!(
+            "renamexar-journal-test-{}-{}.jsonl",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
         let step = PlannedStep {
             directory: "C:\\Test".encode_utf16().collect(),
-            directory_volume: 7, directory_id: [1; 16],
-            source: "a.txt".into(), target: "b.txt".into(),
-            file_volume: 7, file_id: [2; 16],
-            file_size: 10, file_written: 20, file_created: 30,
+            directory_volume: 7,
+            directory_id: [1; 16],
+            source: "a.txt".into(),
+            target: "b.txt".into(),
+            file_volume: 7,
+            file_id: [2; 16],
+            file_size: 10,
+            file_written: 20,
+            file_created: 30,
         };
         (path, step)
     }
@@ -259,12 +349,16 @@ mod tests {
     fn torn_record_fails_closed() {
         let (path, step) = fixture();
         drop(Journal::create(&path, vec![step]).unwrap());
-        OpenOptions::new().append(true).open(&path).unwrap().write_all(b"{").unwrap();
+        OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap()
+            .write_all(b"{")
+            .unwrap();
         assert!(inspect(&path).is_err());
         std::fs::remove_file(path).unwrap();
     }
 }
-
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Location {
@@ -282,12 +376,21 @@ fn initial_locations(steps: &[PlannedStep]) -> io::Result<Vec<Location>> {
     let mut names = std::collections::HashSet::new();
     for step in steps {
         let id = (step.file_volume, step.file_id);
-        if files.contains_key(&id) { continue; }
-        if !names.insert((step.directory_volume, step.directory_id, step.source.to_uppercase())) {
+        if files.contains_key(&id) {
+            continue;
+        }
+        if !names.insert((
+            step.directory_volume,
+            step.directory_id,
+            step.source.to_uppercase(),
+        )) {
             return Err(invalid("Duplicate original entry in recovery plan"));
         }
         files.insert(id, locations.len());
-        locations.push(Location { original: step.clone(), current: step.source.clone() });
+        locations.push(Location {
+            original: step.clone(),
+            current: step.source.clone(),
+        });
     }
     Ok(locations)
 }
@@ -297,22 +400,45 @@ fn replay(steps: &[PlannedStep], count: usize) -> io::Result<Vec<Location>> {
         return Err(invalid("Invalid applied operation count"));
     }
     let mut locations = initial_locations(steps)?;
-    let positions: std::collections::HashMap<IdentityKey, usize> = locations.iter()
-        .enumerate().map(|(i, f)| ((f.original.file_volume, f.original.file_id), i)).collect();
-    let mut names: std::collections::HashSet<_> = locations.iter().map(|f|
-        (f.original.directory_volume, f.original.directory_id, f.current.to_uppercase())).collect();
+    let positions: std::collections::HashMap<IdentityKey, usize> = locations
+        .iter()
+        .enumerate()
+        .map(|(i, f)| ((f.original.file_volume, f.original.file_id), i))
+        .collect();
+    let mut names: std::collections::HashSet<_> = locations
+        .iter()
+        .map(|f| {
+            (
+                f.original.directory_volume,
+                f.original.directory_id,
+                f.current.to_uppercase(),
+            )
+        })
+        .collect();
     for step in &steps[..count] {
         let index = positions[&(step.file_volume, step.file_id)];
         let f = &mut locations[index];
         let o = &f.original;
-        if o.directory != step.directory || o.directory_id != step.directory_id
+        if o.directory != step.directory
+            || o.directory_id != step.directory_id
             || o.directory_volume != step.directory_volume
-            || o.file_size != step.file_size || o.file_written != step.file_written
-            || o.file_created != step.file_created || f.current != step.source {
+            || o.file_size != step.file_size
+            || o.file_written != step.file_written
+            || o.file_created != step.file_created
+            || f.current != step.source
+        {
             return Err(invalid("Inconsistent identity or operation sequence"));
         }
-        let from = (step.directory_volume, step.directory_id, step.source.to_uppercase());
-        let to = (step.directory_volume, step.directory_id, step.target.to_uppercase());
+        let from = (
+            step.directory_volume,
+            step.directory_id,
+            step.source.to_uppercase(),
+        );
+        let to = (
+            step.directory_volume,
+            step.directory_id,
+            step.target.to_uppercase(),
+        );
         if !names.remove(&from) || !names.insert(to) {
             return Err(invalid("Recovery plan would replace an occupied entry"));
         }
@@ -338,7 +464,8 @@ impl State {
             self.applied.checked_sub(usize::from(pending_applied))
         } else {
             self.applied.checked_add(usize::from(pending_applied))
-        }.ok_or_else(|| invalid("Operation count overflow"))?;
+        }
+        .ok_or_else(|| invalid("Operation count overflow"))?;
         replay(&self.steps, count)
     }
 }
@@ -349,10 +476,15 @@ mod location_tests {
     fn step(id: u8, source: &str, target: &str) -> PlannedStep {
         PlannedStep {
             directory: "C:\\Test".encode_utf16().collect(),
-            directory_volume: 7, directory_id: [1;16],
-            source: source.into(), target: target.into(),
-            file_volume: 7, file_id: [id;16],
-            file_size: 10, file_written: 20, file_created: 30,
+            directory_volume: 7,
+            directory_id: [1; 16],
+            source: source.into(),
+            target: target.into(),
+            file_volume: 7,
+            file_id: [id; 16],
+            file_size: 10,
+            file_written: 20,
+            file_created: 30,
         }
     }
 
@@ -362,7 +494,8 @@ mod location_tests {
             step(2, "a.txt", ".renamexar-temp.tmp"),
             step(3, "b.txt", "a.txt"),
             step(2, ".renamexar-temp.tmp", "b.txt"),
-        ]).unwrap();
+        ])
+        .unwrap();
         state.applied = 1;
         state.pending_intent = true;
         let before = state.locations(false).unwrap();
@@ -381,26 +514,38 @@ mod location_tests {
 
     #[test]
     fn rejects_discontinuous_or_overwriting_journal() {
-        assert!(State::new(vec![step(2,"a","b"),step(3,"b","a")]).is_err());
-        assert!(State::new(vec![step(2,"a","b"),step(2,"c","d")]).is_err());
-        let mut bad = step(2,"b","c");
+        assert!(State::new(vec![step(2, "a", "b"), step(3, "b", "a")]).is_err());
+        assert!(State::new(vec![step(2, "a", "b"), step(2, "c", "d")]).is_err());
+        let mut bad = step(2, "b", "c");
         bad.file_written += 1;
-        assert!(State::new(vec![step(2,"a","b"),bad]).is_err());
+        assert!(State::new(vec![step(2, "a", "b"), bad]).is_err());
     }
 }
-
 
 #[cfg(test)]
 mod rollback_tests {
     use super::*;
     #[test]
     fn inverse_intent_survives_restart() {
-        let path = std::env::temp_dir().join(format!("renamexar-rollback-test-{}-{}.jsonl",
-            std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let path = std::env::temp_dir().join(format!(
+            "renamexar-rollback-test-{}-{}.jsonl",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
         let step = PlannedStep {
-            directory: "C:\\Test".encode_utf16().collect(), directory_volume: 7,
-            directory_id: [1;16], source: "a".into(), target: "b".into(),
-            file_volume: 7, file_id: [2;16], file_size: 1, file_written: 2, file_created: 3,
+            directory: "C:\\Test".encode_utf16().collect(),
+            directory_volume: 7,
+            directory_id: [1; 16],
+            source: "a".into(),
+            target: "b".into(),
+            file_volume: 7,
+            file_id: [2; 16],
+            file_size: 1,
+            file_written: 2,
+            file_created: 3,
         };
         let mut j = Journal::create(&path, vec![step]).unwrap();
         j.intent(0).unwrap();

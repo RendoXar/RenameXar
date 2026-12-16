@@ -4,15 +4,20 @@ use serde::{Deserialize, Serialize};
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::mem::{offset_of, size_of};
-use std::os::windows::{ffi::{OsStrExt, OsStringExt}, fs::{MetadataExt, OpenOptionsExt}, io::AsRawHandle};
+use std::os::windows::{
+    ffi::{OsStrExt, OsStringExt},
+    fs::{MetadataExt, OpenOptionsExt},
+    io::AsRawHandle,
+};
 use std::path::Path;
 use windows_sys::Win32::{
     Foundation::HANDLE,
     Storage::FileSystem::{
-        GetFileInformationByHandle, GetFileInformationByHandleEx, GetFinalPathNameByHandleW, SetFileInformationByHandle,
-        BY_HANDLE_FILE_INFORMATION, FILE_ID_INFO, FileIdInfo, FileRenameInfo,
+        FileIdInfo, FileRenameInfo, GetFileInformationByHandle, GetFileInformationByHandleEx,
+        GetFinalPathNameByHandleW, SetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
         FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
-        FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO, FILE_READ_ATTRIBUTES, FILE_SHARE_READ,
+        FILE_SHARE_WRITE,
     },
 };
 
@@ -49,13 +54,21 @@ fn stamp(file: &File) -> io::Result<Stamp> {
 fn actual_path(file: &File) -> io::Result<std::path::PathBuf> {
     let mut buffer = vec![0u16; 512];
     loop {
-        let n = unsafe { GetFinalPathNameByHandleW(handle(file), buffer.as_mut_ptr(), buffer.len() as u32, 0) } as usize;
-        if n == 0 { return Err(io::Error::last_os_error()); }
+        let n = unsafe {
+            GetFinalPathNameByHandleW(handle(file), buffer.as_mut_ptr(), buffer.len() as u32, 0)
+        } as usize;
+        if n == 0 {
+            return Err(io::Error::last_os_error());
+        }
         if n < buffer.len() {
             buffer.truncate(n);
-            return Ok(std::path::PathBuf::from(std::ffi::OsString::from_wide(&buffer)));
+            return Ok(std::path::PathBuf::from(std::ffi::OsString::from_wide(
+                &buffer,
+            )));
         }
-        if n > 32768 { return Err(invalid("Native path too long")); }
+        if n > 32768 {
+            return Err(invalid("Native path too long"));
+        }
         buffer.resize(n + 1, 0);
     }
 }
@@ -95,7 +108,10 @@ fn identity(file: &File) -> io::Result<Identity> {
     {
         return Err(io::Error::last_os_error());
     }
-    Ok(Identity { volume: info.VolumeSerialNumber, file: info.FileId.Identifier })
+    Ok(Identity {
+        volume: info.VolumeSerialNumber,
+        file: info.FileId.Identifier,
+    })
 }
 
 /// Hold the destination directory open without delete sharing. Reject reparse
@@ -124,7 +140,11 @@ impl Directory {
             return Err(invalid("Not a regular directory"));
         }
         let id = identity(&file)?;
-        Ok(Self { file, path: path.to_owned(), id })
+        Ok(Self {
+            file,
+            path: path.to_owned(),
+            id,
+        })
     }
 
     pub fn identity(&self) -> &Identity {
@@ -142,14 +162,20 @@ impl Directory {
         let access = FILE_READ_ATTRIBUTES | if for_rename { 0x0001_0000 } else { 0 };
         let file = OpenOptions::new()
             .access_mode(access)
-            .share_mode(if for_rename { FILE_SHARE_READ } else { FILE_SHARE_READ | FILE_SHARE_WRITE })
+            .share_mode(if for_rename {
+                FILE_SHARE_READ
+            } else {
+                FILE_SHARE_READ | FILE_SHARE_WRITE
+            })
             .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
             .open(self.path.join(name))?;
         let info = information(&file)?;
         if info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT) != 0
             || info.nNumberOfLinks != 1
         {
-            return Err(invalid("Directories, reparse points and hard links are not supported"));
+            return Err(invalid(
+                "Directories, reparse points and hard links are not supported",
+            ));
         }
         let id = identity(&file)?;
         if id.volume != self.id.volume {
@@ -159,11 +185,18 @@ impl Directory {
         if actual.file_name() != Some(std::ffi::OsStr::new(name)) {
             return Err(invalid("Source spelling or alias changed"));
         }
-        let parent = actual.parent().ok_or_else(|| invalid("Missing source parent"))?;
+        let parent = actual
+            .parent()
+            .ok_or_else(|| invalid("Missing source parent"))?;
         if Self::open(parent)?.id != self.id {
             return Err(invalid("Source parent changed"));
         }
-        Ok(Source { file, id, for_rename, directory: self.id.clone() })
+        Ok(Source {
+            file,
+            id,
+            for_rename,
+            directory: self.id.clone(),
+        })
     }
 }
 
@@ -175,14 +208,18 @@ pub struct Source {
 }
 
 impl Source {
-    pub fn stamp(&self) -> io::Result<Stamp> { stamp(&self.file) }
+    pub fn stamp(&self) -> io::Result<Stamp> {
+        stamp(&self.file)
+    }
 
     pub fn verify_location(&self, directory: &Directory, name: &str) -> io::Result<()> {
         let actual = actual_path(&self.file)?;
         if actual.file_name() != Some(std::ffi::OsStr::new(name)) {
             return Err(invalid("Unexpected actual filename"));
         }
-        let parent = actual.parent().ok_or_else(|| invalid("Missing source parent"))?;
+        let parent = actual
+            .parent()
+            .ok_or_else(|| invalid("Missing source parent"))?;
         if Directory::open(parent)?.id != directory.id {
             return Err(invalid("Unexpected actual parent"));
         }
@@ -211,7 +248,8 @@ impl Source {
         }
         let info = information(&self.file)?;
         if info.nNumberOfLinks != 1
-            || info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT) != 0
+            || info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)
+                != 0
         {
             return Err(invalid("Source type or link count changed"));
         }
@@ -237,7 +275,11 @@ impl Source {
             (*ptr).name_length = name_bytes as u32;
             std::ptr::copy_nonoverlapping(
                 wide.as_ptr(),
-                storage.as_mut_ptr().cast::<u8>().add(offset_of!(RenameInfo, name)).cast::<u16>(),
+                storage
+                    .as_mut_ptr()
+                    .cast::<u8>()
+                    .add(offset_of!(RenameInfo, name))
+                    .cast::<u16>(),
                 wide.len(),
             );
             if SetFileInformationByHandle(
@@ -262,7 +304,10 @@ mod tests {
         let path = std::env::temp_dir().join(format!(
             "renamexar-native-test-{}-{}",
             std::process::id(),
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
         ));
         std::fs::create_dir(&path).unwrap();
         std::fs::write(path.join("a.txt"), b"original").unwrap();
@@ -270,15 +315,27 @@ mod tests {
         {
             let directory = Directory::open(&path).unwrap();
             let source = directory.open_source("a.txt", true).unwrap();
-            let wrong = Identity { volume: 0, file: [0; 16] };
-            assert!(source.rename_no_replace(&directory, &wrong, "b.txt").is_err());
-            assert!(source.rename_no_replace(&directory, source.identity(), "occupied.txt").is_err());
+            let wrong = Identity {
+                volume: 0,
+                file: [0; 16],
+            };
+            assert!(source
+                .rename_no_replace(&directory, &wrong, "b.txt")
+                .is_err());
+            assert!(source
+                .rename_no_replace(&directory, source.identity(), "occupied.txt")
+                .is_err());
             assert!(!path.join("b.txt").exists());
-            source.rename_no_replace(&directory, source.identity(), "b.txt").unwrap();
+            source
+                .rename_no_replace(&directory, source.identity(), "b.txt")
+                .unwrap();
         }
         assert!(!path.join("a.txt").exists());
         assert_eq!(std::fs::read(path.join("b.txt")).unwrap(), b"original");
-        assert_eq!(std::fs::read(path.join("occupied.txt")).unwrap(), b"untouched");
+        assert_eq!(
+            std::fs::read(path.join("occupied.txt")).unwrap(),
+            b"untouched"
+        );
         std::fs::remove_file(path.join("b.txt")).unwrap();
         std::fs::remove_file(path.join("occupied.txt")).unwrap();
         std::fs::remove_dir(path).unwrap();

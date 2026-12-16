@@ -7,7 +7,10 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
 use std::io;
-use std::os::windows::{ffi::{OsStrExt, OsStringExt}, fs::OpenOptionsExt};
+use std::os::windows::{
+    ffi::{OsStrExt, OsStringExt},
+    fs::OpenOptionsExt,
+};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -21,15 +24,26 @@ fn directory_path(step: &PlannedStep) -> PathBuf {
 }
 
 fn dir_identity(step: &PlannedStep) -> Identity {
-    Identity { volume: step.directory_volume, file: step.directory_id }
+    Identity {
+        volume: step.directory_volume,
+        file: step.directory_id,
+    }
 }
 
 fn file_identity(step: &PlannedStep) -> Identity {
-    Identity { volume: step.file_volume, file: step.file_id }
+    Identity {
+        volume: step.file_volume,
+        file: step.file_id,
+    }
 }
 
 fn recorded_stamp(step: &PlannedStep) -> Stamp {
-    Stamp { id: file_identity(step), size: step.file_size, written: step.file_written, created: step.file_created }
+    Stamp {
+        id: file_identity(step),
+        size: step.file_size,
+        written: step.file_written,
+        created: step.file_created,
+    }
 }
 
 /// Capture when a file enters a job, not silently on confirmation.
@@ -46,12 +60,23 @@ impl Captured {
         let absolute = std::path::absolute(path)?;
         reject_reparse_ancestors(&absolute)?;
         let canonical = fs::canonicalize(&absolute)?;
-        let directory = canonical.parent().ok_or_else(|| invalid("Missing parent"))?.to_owned();
-        let source = canonical.file_name().and_then(|n| n.to_str())
-            .ok_or_else(|| invalid("Unsupported filename encoding"))?.to_owned();
+        let directory = canonical
+            .parent()
+            .ok_or_else(|| invalid("Missing parent"))?
+            .to_owned();
+        let source = canonical
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or_else(|| invalid("Unsupported filename encoding"))?
+            .to_owned();
         let dir = Directory::open(&directory)?;
         let stamp = dir.open_source(&source, false)?.stamp()?;
-        Ok(Self { directory, directory_id: dir.identity().clone(), source, stamp })
+        Ok(Self {
+            directory,
+            directory_id: dir.identity().clone(),
+            source,
+            stamp,
+        })
     }
 }
 
@@ -75,8 +100,12 @@ pub struct Prepared {
 }
 
 impl Prepared {
-    pub fn changed_files(&self) -> usize { self.changed }
-    pub fn operations(&self) -> usize { self.steps.len() }
+    pub fn changed_files(&self) -> usize {
+        self.changed
+    }
+    pub fn operations(&self) -> usize {
+        self.steps.len()
+    }
 }
 
 fn checked_directory(path: &Path, expected: &Identity) -> io::Result<Directory> {
@@ -88,9 +117,14 @@ fn checked_directory(path: &Path, expected: &Identity) -> io::Result<Directory> 
 }
 
 fn snapshot(path: &Path) -> io::Result<Vec<String>> {
-    fs::read_dir(path)?.map(|entry| {
-        entry?.file_name().into_string().map_err(|_| invalid("Directory contains an unsupported Unicode name"))
-    }).collect()
+    fs::read_dir(path)?
+        .map(|entry| {
+            entry?
+                .file_name()
+                .into_string()
+                .map_err(|_| invalid("Directory contains an unsupported Unicode name"))
+        })
+        .collect()
 }
 
 /// Conservative model key. Native no-replace and exact path checks remain
@@ -101,7 +135,9 @@ fn key(name: &str) -> String {
 
 pub fn prepare(requests: Vec<RequestedChange>) -> io::Result<Prepared> {
     let running = fs::canonicalize(std::env::current_exe()?)?;
-    let app = running.parent().ok_or_else(|| invalid("Missing application directory"))?;
+    let app = running
+        .parent()
+        .ok_or_else(|| invalid("Missing application directory"))?;
     let storage = key(&app.join("data").to_string_lossy());
     let own_exe = key(&running.to_string_lossy());
     let mut groups: BTreeMap<PathBuf, Vec<&RequestedChange>> = BTreeMap::new();
@@ -110,10 +146,19 @@ pub fn prepare(requests: Vec<RequestedChange>) -> io::Result<Prepared> {
     for request in &requests {
         let c = &request.captured;
         if key(&c.directory.join(&c.source).to_string_lossy()) == own_exe
-            || c.directory.ancestors().any(|p| key(&p.to_string_lossy()) == storage)
-            || c.directory.ancestors().any(|p| p.parent() == Some(app)
-                && p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.to_ascii_lowercase().starts_with(".renamexar-update-"))) {
-            return Err(invalid("Application executable or storage cannot be renamed"));
+            || c.directory
+                .ancestors()
+                .any(|p| key(&p.to_string_lossy()) == storage)
+            || c.directory.ancestors().any(|p| {
+                p.parent() == Some(app)
+                    && p.file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|n| n.to_ascii_lowercase().starts_with(".renamexar-update-"))
+            })
+        {
+            return Err(invalid(
+                "Application executable or storage cannot be renamed",
+            ));
         }
         if !seen.insert((c.stamp.id.volume, c.stamp.id.file)) {
             return Err(invalid("Duplicate file identity"));
@@ -123,7 +168,9 @@ pub fn prepare(requests: Vec<RequestedChange>) -> io::Result<Prepared> {
             groups.entry(c.directory.clone()).or_default().push(request);
         }
     }
-    if changed == 0 { return Err(invalid("No effective changes")); }
+    if changed == 0 {
+        return Err(invalid("No effective changes"));
+    }
     let mut steps = Vec::new();
     for (path, group) in groups {
         let dir = checked_directory(&path, &group[0].captured.directory_id)?;
@@ -133,31 +180,45 @@ pub fn prepare(requests: Vec<RequestedChange>) -> io::Result<Prepared> {
         for request in group {
             let c = &request.captured;
             if dir.identity() != &c.directory_id
-                || dir.open_source(&c.source, true)?.stamp()? != c.stamp {
+                || dir.open_source(&c.source, true)?.stamp()? != c.stamp
+            {
                 return Err(invalid("File changed or is unavailable"));
             }
             identities.insert(c.source.clone(), c.stamp.clone());
-            changes.push(Change { source: c.source.clone(), target: request.target.clone() });
+            changes.push(Change {
+                source: c.source.clone(),
+                target: request.target.clone(),
+            });
         }
         let planned = schedule_directory(&names, &changes, key)
             .map_err(|e| invalid(format!("Rename conflict: {e:?}")))?;
         for step in planned {
-            let stamp = identities.remove(&step.source).ok_or_else(|| invalid("Inconsistent source mapping"))?;
+            let stamp = identities
+                .remove(&step.source)
+                .ok_or_else(|| invalid("Inconsistent source mapping"))?;
             identities.insert(step.target.clone(), stamp.clone());
             steps.push(CheckedStep {
                 recorded: PlannedStep {
                     directory: path.as_os_str().encode_wide().collect(),
                     directory_volume: dir.identity().volume,
                     directory_id: dir.identity().file,
-                    source: step.source, target: step.target,
-                    file_volume: stamp.id.volume, file_id: stamp.id.file,
-                    file_size: stamp.size, file_written: stamp.written, file_created: stamp.created,
+                    source: step.source,
+                    target: step.target,
+                    file_volume: stamp.id.volume,
+                    file_id: stamp.id.file,
+                    file_size: stamp.size,
+                    file_written: stamp.written,
+                    file_created: stamp.created,
                 },
                 stamp,
             });
         }
     }
-    Ok(Prepared { steps, changed, requests })
+    Ok(Prepared {
+        steps,
+        changed,
+        requests,
+    })
 }
 
 fn ensure_dir(path: &Path) -> io::Result<()> {
@@ -196,25 +257,44 @@ impl Storage {
         if lock_path.exists() {
             reject_reparse_ancestors(&lock_path)?;
         }
-        let lock = OpenOptions::new().read(true).write(true).create(true).truncate(false)
-            .share_mode(0).custom_flags(0x0020_0000).open(&lock_path)?;
+        let lock = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .share_mode(0)
+            .custom_flags(0x0020_0000)
+            .open(&lock_path)?;
         let history = data.join("history");
         ensure_dir(&history)?;
         let history_handle = Directory::open(&history)?;
-        Ok(Self { recovery, history, _history_handle: history_handle, _lock: lock,
-            _data_handle: data_handle, _recovery_handle: recovery_handle })
+        Ok(Self {
+            recovery,
+            history,
+            _history_handle: history_handle,
+            _lock: lock,
+            _data_handle: data_handle,
+            _recovery_handle: recovery_handle,
+        })
     }
 
     fn require_idle(&self) -> io::Result<()> {
         if fs::read_dir(&self.recovery)?.next().transpose()?.is_some() {
-            return Err(invalid("Recovery directory contains an unresolved or unarchived record"));
+            return Err(invalid(
+                "Recovery directory contains an unresolved or unarchived record",
+            ));
         }
         Ok(())
     }
 
     fn journal(&self, steps: Vec<PlannedStep>) -> io::Result<(PathBuf, Journal)> {
-        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).map_err(io::Error::other)?.as_nanos();
-        let path = self.recovery.join(format!("job-{}-{nonce}.jsonl", std::process::id()));
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(io::Error::other)?
+            .as_nanos();
+        let path = self
+            .recovery
+            .join(format!("job-{}-{nonce}.jsonl", std::process::id()));
         let journal = Journal::create(&path, steps)?;
         Ok((path, journal))
     }
@@ -222,10 +302,24 @@ impl Storage {
 
 #[derive(Debug)]
 pub enum Outcome {
-    Completed { journal: PathBuf, operations: usize },
-    CompletedUnarchived { journal: PathBuf, operations: usize, reason: String },
-    Cancelled { journal: PathBuf, applied: usize },
-    Stopped { journal: PathBuf, applied: usize, reason: String },
+    Completed {
+        journal: PathBuf,
+        operations: usize,
+    },
+    CompletedUnarchived {
+        journal: PathBuf,
+        operations: usize,
+        reason: String,
+    },
+    Cancelled {
+        journal: PathBuf,
+        applied: usize,
+    },
+    Stopped {
+        journal: PathBuf,
+        applied: usize,
+        reason: String,
+    },
 }
 
 /// Call only after explicit user confirmation of this exact Prepared object.
@@ -236,7 +330,9 @@ pub fn execute(
     progress: impl FnMut(usize, usize),
 ) -> io::Result<Outcome> {
     let exe = fs::canonicalize(std::env::current_exe()?)?;
-    let program = exe.parent().ok_or_else(|| invalid("Missing program directory"))?;
+    let program = exe
+        .parent()
+        .ok_or_else(|| invalid("Missing program directory"))?;
     run(prepared, program, cancel, progress)
 }
 
@@ -252,7 +348,11 @@ fn run(
     // path components as a conservative guard; the GUI must exclude its EXE.
     let protected = key(&data.to_string_lossy());
     for r in &prepared.requests {
-        if r.captured.directory.ancestors().any(|p| key(&p.to_string_lossy()) == protected) {
+        if r.captured
+            .directory
+            .ancestors()
+            .any(|p| key(&p.to_string_lossy()) == protected)
+        {
             return Err(invalid("Application storage cannot be renamed"));
         }
     }
@@ -262,14 +362,23 @@ fn run(
     // substitute new target names or changed temporary operations.
     let fresh = prepare(prepared.requests.clone())?;
     if fresh.steps.len() != prepared.steps.len()
-        || fresh.steps.iter().zip(&prepared.steps).any(|(a,b)| a.recorded != b.recorded || a.stamp != b.stamp) {
+        || fresh
+            .steps
+            .iter()
+            .zip(&prepared.steps)
+            .any(|(a, b)| a.recorded != b.recorded || a.stamp != b.stamp)
+    {
         return Err(invalid("Preflight changed; confirmation required again"));
     }
     let count = prepared.steps.len();
-    let (path, mut journal) = storage.journal(prepared.steps.iter().map(|s| s.recorded.clone()).collect())?;
+    let (path, mut journal) =
+        storage.journal(prepared.steps.iter().map(|s| s.recorded.clone()).collect())?;
     for (index, step) in prepared.steps.iter().enumerate() {
         if cancel.load(Ordering::Acquire) {
-            return Ok(Outcome::Cancelled { journal: path, applied: journal.state().applied });
+            return Ok(Outcome::Cancelled {
+                journal: path,
+                applied: journal.state().applied,
+            });
         }
         let result = (|| -> io::Result<()> {
             let r = &step.recorded;
@@ -289,14 +398,20 @@ fn run(
             Ok(())
         })();
         if let Err(e) = result {
-            return Ok(Outcome::Stopped { journal: path, applied: journal.state().applied, reason: e.to_string() });
+            return Ok(Outcome::Stopped {
+                journal: path,
+                applied: journal.state().applied,
+                reason: e.to_string(),
+            });
         }
         progress(index + 1, count);
     }
     // Check final names and identities (not intermediate names in cycles).
     for request in &prepared.requests {
         let c = &request.captured;
-        if c.source == request.target { continue; }
+        if c.source == request.target {
+            continue;
+        }
         let verified = (|| -> io::Result<()> {
             let dir = checked_directory(&c.directory, &c.directory_id)?;
             if dir.open_source(&request.target, false)?.stamp()? != c.stamp {
@@ -305,16 +420,31 @@ fn run(
             Ok(())
         })();
         if let Err(e) = verified {
-            return Ok(Outcome::Stopped { journal: path, applied: journal.state().applied, reason: e.to_string() });
+            return Ok(Outcome::Stopped {
+                journal: path,
+                applied: journal.state().applied,
+                reason: e.to_string(),
+            });
         }
     }
     if let Err(e) = journal.complete() {
-        return Ok(Outcome::Stopped { journal: path, applied: journal.state().applied, reason: e.to_string() });
+        return Ok(Outcome::Stopped {
+            journal: path,
+            applied: journal.state().applied,
+            reason: e.to_string(),
+        });
     }
     drop(journal);
     Ok(match storage.archive(&path) {
-        Ok(journal) => Outcome::Completed { journal, operations: count },
-        Err(error) => Outcome::CompletedUnarchived { journal: path, operations: count, reason: error.to_string() },
+        Ok(journal) => Outcome::Completed {
+            journal,
+            operations: count,
+        },
+        Err(error) => Outcome::CompletedUnarchived {
+            journal: path,
+            operations: count,
+            reason: error.to_string(),
+        },
     })
 }
 
@@ -332,18 +462,34 @@ pub fn inspect_pending(state: &State) -> io::Result<PendingLocation> {
     if !state.pending_intent {
         return Ok(PendingLocation::NoPendingIntent);
     }
-    let index = if state.rolling_back { state.applied.checked_sub(1).ok_or_else(|| invalid("Invalid inverse index"))? } else { state.applied };
-    let r = state.steps.get(index).ok_or_else(|| invalid("Missing pending step"))?;
+    let index = if state.rolling_back {
+        state
+            .applied
+            .checked_sub(1)
+            .ok_or_else(|| invalid("Invalid inverse index"))?
+    } else {
+        state.applied
+    };
+    let r = state
+        .steps
+        .get(index)
+        .ok_or_else(|| invalid("Missing pending step"))?;
     let dir = checked_directory(&directory_path(r), &dir_identity(r))?;
     let expected = recorded_stamp(r);
     let names = snapshot(&directory_path(r))?;
     // The absence of an exact name must come from enumeration, not an
     // access-denied / sharing-violation / alias error when opening a file.
     let at = |name: &str| -> io::Result<bool> {
-        if !names.iter().any(|n| n == name) { return Ok(false); }
+        if !names.iter().any(|n| n == name) {
+            return Ok(false);
+        }
         Ok(dir.open_source(name, false)?.stamp()? == expected)
     };
-    let (source, target) = if state.rolling_back { (&r.target, &r.source) } else { (&r.source, &r.target) };
+    let (source, target) = if state.rolling_back {
+        (&r.target, &r.source)
+    } else {
+        (&r.source, &r.target)
+    };
     let at_source = at(source)?;
     let at_target = at(target)?;
     Ok(match (at_source, at_target) {
@@ -353,7 +499,6 @@ pub fn inspect_pending(state: &State) -> io::Result<PendingLocation> {
     })
 }
 
-
 /// Reconstruct and verify every recorded file, including unchanged members of
 /// a partially executed swap. The result is a frozen inverse plan for review.
 /// For an interrupted job normal execute() remains blocked by Storage::open;
@@ -362,7 +507,9 @@ pub fn prepare_restore(state: &State) -> io::Result<Option<Prepared>> {
     let pending_applied = match inspect_pending(state)? {
         PendingLocation::AtTarget => true,
         PendingLocation::NoPendingIntent | PendingLocation::StillAtSource => false,
-        PendingLocation::Ambiguous => return Err(invalid("Pending operation cannot be reconciled")),
+        PendingLocation::Ambiguous => {
+            return Err(invalid("Pending operation cannot be reconciled"))
+        }
     };
     let mut requests = Vec::new();
     for location in state.locations(pending_applied)? {
@@ -372,40 +519,66 @@ pub fn prepare_restore(state: &State) -> io::Result<Option<Prepared>> {
         let dir = checked_directory(&directory, &directory_id)?;
         let stamp = recorded_stamp(r);
         if dir.open_source(&location.current, false)?.stamp()? != stamp {
-            return Err(invalid("Recorded file changed or is no longer at its expected name"));
+            return Err(invalid(
+                "Recorded file changed or is no longer at its expected name",
+            ));
         }
-        if location.current == r.source { continue; }
+        if location.current == r.source {
+            continue;
+        }
         requests.push(RequestedChange {
-            captured: Captured { directory, directory_id, source: location.current, stamp },
+            captured: Captured {
+                directory,
+                directory_id,
+                source: location.current,
+                stamp,
+            },
             target: r.source.clone(),
         });
     }
-    if requests.is_empty() { return Ok(None); }
+    if requests.is_empty() {
+        return Ok(None);
+    }
     prepare(requests).map(Some)
 }
-
 
 /// Only accept filenames produced by the journal allocator. No user-supplied
 /// relative paths, streams, or other application files may enter history APIs.
 fn job_name(name: &str) -> bool {
-    name.strip_prefix("job-").and_then(|s| s.strip_suffix(".jsonl"))
+    name.strip_prefix("job-")
+        .and_then(|s| s.strip_suffix(".jsonl"))
         .and_then(|s| s.split_once('-'))
-        .is_some_and(|(pid, time)| !pid.is_empty() && !time.is_empty()
-            && pid.bytes().all(|b| b.is_ascii_digit())
-            && time.bytes().all(|b| b.is_ascii_digit()))
+        .is_some_and(|(pid, time)| {
+            !pid.is_empty()
+                && !time.is_empty()
+                && pid.bytes().all(|b| b.is_ascii_digit())
+                && time.bytes().all(|b| b.is_ascii_digit())
+        })
 }
 
 fn owned_record(path: &Path) -> io::Result<State> {
-    if !path.file_name().and_then(|n| n.to_str()).is_some_and(job_name) {
+    if !path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(job_name)
+    {
         return Err(invalid("Unknown journal filename"));
     }
     reject_reparse_ancestors(path)?;
     if !fs::symlink_metadata(path)?.is_file() {
         return Err(invalid("Journal is not a regular file"));
     }
-    let dir = Directory::open(path.parent().ok_or_else(|| invalid("Missing journal parent"))?)?;
+    let dir = Directory::open(
+        path.parent()
+            .ok_or_else(|| invalid("Missing journal parent"))?,
+    )?;
     // The native guard also rejects hardlinks and aliases.
-    let _source = dir.open_source(path.file_name().and_then(|n| n.to_str()).ok_or_else(|| invalid("Invalid journal name"))?, false)?;
+    let _source = dir.open_source(
+        path.file_name()
+            .and_then(|n| n.to_str())
+            .ok_or_else(|| invalid("Invalid journal name"))?,
+        false,
+    )?;
     crate::recovery::inspect(path)
 }
 
@@ -415,7 +588,12 @@ fn move_record(from: &Path, to: &Path) -> io::Result<()> {
     use windows_sys::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_WRITE_THROUGH};
     reject_reparse_ancestors(from)?;
     reject_reparse_ancestors(to.parent().ok_or_else(|| invalid("Missing destination"))?)?;
-    let wide = |p: &Path| p.as_os_str().encode_wide().chain(std::iter::once(0)).collect::<Vec<_>>();
+    let wide = |p: &Path| {
+        p.as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect::<Vec<_>>()
+    };
     let a = wide(from);
     let b = wide(to);
     if unsafe { MoveFileExW(a.as_ptr(), b.as_ptr(), MOVEFILE_WRITE_THROUGH) } == 0 {
@@ -433,7 +611,10 @@ impl Storage {
         if !(state.complete || state.restored) || state.pending_intent {
             return Err(invalid("Unresolved record must remain in recovery"));
         }
-        let target = self.history.join(path.file_name().ok_or_else(|| invalid("Missing record name"))?);
+        let target = self.history.join(
+            path.file_name()
+                .ok_or_else(|| invalid("Missing record name"))?,
+        );
         move_record(path, &target)?;
         Ok(target)
     }
@@ -449,7 +630,9 @@ pub struct HistoryEntry {
 }
 
 fn program_dir() -> io::Result<PathBuf> {
-    fs::canonicalize(std::env::current_exe()?)?.parent().map(Path::to_owned)
+    fs::canonicalize(std::env::current_exe()?)?
+        .parent()
+        .map(Path::to_owned)
         .ok_or_else(|| invalid("Missing executable parent"))
 }
 
@@ -470,14 +653,38 @@ fn list_history(folder: &Path) -> io::Result<Vec<HistoryEntry>> {
     for entry in entries {
         let path = entry?.path();
         let state = owned_record(&path)?;
-        if !(state.complete || state.restored) { return Err(invalid("Unresolved history record")); }
-        let name = path.file_name().and_then(|s| s.to_str()).ok_or_else(|| invalid("Invalid history name"))?.to_owned();
-        let created_ns = name.trim_end_matches(".jsonl").rsplit_once('-')
-            .and_then(|(_, n)| n.parse().ok()).ok_or_else(|| invalid("Invalid job timestamp"))?;
-        let files = state.steps.iter().map(|s| (s.file_volume, s.file_id)).collect::<HashSet<_>>().len();
-        result.push(HistoryEntry { name, files, operations: state.steps.len(), restored: state.restored, created_ns });
+        if !(state.complete || state.restored) {
+            return Err(invalid("Unresolved history record"));
+        }
+        let name = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .ok_or_else(|| invalid("Invalid history name"))?
+            .to_owned();
+        let created_ns = name
+            .trim_end_matches(".jsonl")
+            .rsplit_once('-')
+            .and_then(|(_, n)| n.parse().ok())
+            .ok_or_else(|| invalid("Invalid job timestamp"))?;
+        let files = state
+            .steps
+            .iter()
+            .map(|s| (s.file_volume, s.file_id))
+            .collect::<HashSet<_>>()
+            .len();
+        result.push(HistoryEntry {
+            name,
+            files,
+            operations: state.steps.len(),
+            restored: state.restored,
+            created_ns,
+        });
     }
-    result.sort_by(|a,b| b.created_ns.cmp(&a.created_ns).then_with(|| a.name.cmp(&b.name)));
+    result.sort_by(|a, b| {
+        b.created_ns
+            .cmp(&a.created_ns)
+            .then_with(|| a.name.cmp(&b.name))
+    });
     Ok(result)
 }
 
@@ -489,7 +696,9 @@ pub fn trim_history(limit: usize) -> io::Result<usize> {
 }
 
 fn trim(storage: &Storage, limit: usize) -> io::Result<usize> {
-    if !(1..=1000).contains(&limit) { return Err(invalid("Invalid history limit")); }
+    if !(1..=1000).contains(&limit) {
+        return Err(invalid("Invalid history limit"));
+    }
     let entries = list_history(&storage.history)?;
     let mut removed = 0;
     for entry in entries.into_iter().skip(limit) {
@@ -521,7 +730,12 @@ fn pending_names(folder: &Path) -> io::Result<Vec<String>> {
     for entry in entries {
         let path = entry?.path();
         let _ = owned_record(&path)?;
-        names.push(path.file_name().and_then(|n| n.to_str()).ok_or_else(|| invalid("Invalid record name"))?.to_owned());
+        names.push(
+            path.file_name()
+                .and_then(|n| n.to_str())
+                .ok_or_else(|| invalid("Invalid record name"))?
+                .to_owned(),
+        );
     }
     names.sort();
     Ok(names)
@@ -536,15 +750,21 @@ pub struct RestoreReview {
     changed: usize,
 }
 impl RestoreReview {
-    pub fn changed_files(&self) -> usize { self.changed }
-    pub fn operations(&self) -> usize { self.effective }
+    pub fn changed_files(&self) -> usize {
+        self.changed
+    }
+    pub fn operations(&self) -> usize {
+        self.effective
+    }
 }
 
 /// Reconcile the pending step and validate every expected current location.
 /// Simulate the exact reverse order against full directory snapshots, rather
 /// than generating a different series of temporary names on restart.
 fn review_reverse(state: &State) -> io::Result<(bool, usize, usize)> {
-    if state.restored { return Err(invalid("Job already restored")); }
+    if state.restored {
+        return Err(invalid("Job already restored"));
+    }
     let pending_applied = match inspect_pending(state)? {
         PendingLocation::AtTarget => true,
         PendingLocation::StillAtSource | PendingLocation::NoPendingIntent => false,
@@ -554,7 +774,8 @@ fn review_reverse(state: &State) -> io::Result<(bool, usize, usize)> {
         state.applied.checked_sub(usize::from(pending_applied))
     } else {
         state.applied.checked_add(usize::from(pending_applied))
-    }.ok_or_else(|| invalid("Invalid recovery index"))?;
+    }
+    .ok_or_else(|| invalid("Invalid recovery index"))?;
     let locations = state.locations(pending_applied)?;
     let mut snapshots = BTreeMap::<PathBuf, HashSet<String>>::new();
     let mut changed = 0;
@@ -565,16 +786,22 @@ fn review_reverse(state: &State) -> io::Result<(bool, usize, usize)> {
         if dir.open_source(&location.current, true)?.stamp()? != recorded_stamp(r) {
             return Err(invalid("File changed since original job"));
         }
-        if location.current != r.source { changed += 1; }
+        if location.current != r.source {
+            changed += 1;
+        }
         if !snapshots.contains_key(&path) {
             let names = snapshot(&path)?;
             let set: HashSet<_> = names.iter().map(|n| key(n)).collect();
-            if set.len() != names.len() { return Err(invalid("Ambiguous directory namespace")); }
+            if set.len() != names.len() {
+                return Err(invalid("Ambiguous directory namespace"));
+            }
             snapshots.insert(path, set);
         }
     }
     for r in state.steps[..effective].iter().rev() {
-        let names = snapshots.get_mut(&directory_path(r)).ok_or_else(|| invalid("Missing directory snapshot"))?;
+        let names = snapshots
+            .get_mut(&directory_path(r))
+            .ok_or_else(|| invalid("Missing directory snapshot"))?;
         if !names.remove(&key(&r.target)) || !names.insert(key(&r.source)) {
             return Err(invalid("Reverse plan blocked by an occupied name"));
         }
@@ -587,25 +814,44 @@ pub fn review_restore(name: &str, from_history: bool) -> io::Result<RestoreRevie
 }
 
 fn review_at(program: &Path, name: &str, from_history: bool) -> io::Result<RestoreReview> {
-    if !job_name(name) { return Err(invalid("Invalid journal name")); }
-    let folder = if from_history { "data/history" } else { "data/recovery" };
+    if !job_name(name) {
+        return Err(invalid("Invalid journal name"));
+    }
+    let folder = if from_history {
+        "data/history"
+    } else {
+        "data/recovery"
+    };
     let state = owned_record(&program.join(folder).join(name))?;
-    if from_history && !state.complete { return Err(invalid("History entry not undoable")); }
+    if from_history && !state.complete {
+        return Err(invalid("History entry not undoable"));
+    }
     let (pending_applied, effective, changed) = review_reverse(&state)?;
-    Ok(RestoreReview { name: name.into(), from_history, state, pending_applied, effective, changed })
+    Ok(RestoreReview {
+        name: name.into(),
+        from_history,
+        state,
+        pending_applied,
+        effective,
+        changed,
+    })
 }
 
 /// Consume an explicitly confirmed frozen review. The same journal tracks
 /// both forward and reverse operations, including a second interruption.
 pub fn restore(
-    review: RestoreReview, cancel: &AtomicBool, progress: impl FnMut(usize, usize)
+    review: RestoreReview,
+    cancel: &AtomicBool,
+    progress: impl FnMut(usize, usize),
 ) -> io::Result<Outcome> {
     restore_at(&program_dir()?, review, cancel, progress)
 }
 
 fn restore_at(
-    program: &Path, review: RestoreReview, cancel: &AtomicBool,
-    mut progress: impl FnMut(usize, usize)
+    program: &Path,
+    review: RestoreReview,
+    cancel: &AtomicBool,
+    mut progress: impl FnMut(usize, usize),
 ) -> io::Result<Outcome> {
     let storage = Storage::open(program)?;
     let pending = pending_names(&storage.recovery)?;
@@ -615,13 +861,18 @@ fn restore_at(
         return Err(invalid("Other unresolved recovery records exist"));
     }
     let protected = key(&fs::canonicalize(program)?.join("data").to_string_lossy());
-    if review.state.steps.iter().any(|r| directory_path(r).ancestors()
-        .any(|p| key(&p.to_string_lossy()) == protected)) {
+    if review.state.steps.iter().any(|r| {
+        directory_path(r)
+            .ancestors()
+            .any(|p| key(&p.to_string_lossy()) == protected)
+    }) {
         return Err(invalid("Application storage cannot be renamed"));
     }
     let fresh = review_at(program, &review.name, review.from_history)?;
-    if fresh.state != review.state || fresh.pending_applied != review.pending_applied
-        || fresh.effective != review.effective {
+    if fresh.state != review.state
+        || fresh.pending_applied != review.pending_applied
+        || fresh.effective != review.effective
+    {
         return Err(invalid("Recovery changed; confirm again"));
     }
     let path = storage.recovery.join(&review.name);
@@ -640,7 +891,10 @@ fn restore_at(
     let total = j.state().applied;
     while j.state().applied > 0 {
         if cancel.load(Ordering::Acquire) {
-            return Ok(Outcome::Cancelled { journal: path, applied: total - j.state().applied });
+            return Ok(Outcome::Cancelled {
+                journal: path,
+                applied: total - j.state().applied,
+            });
         }
         let index = j.state().applied - 1;
         let r = j.state().steps[index].clone();
@@ -650,7 +904,9 @@ fn restore_at(
             if source.stamp()? != recorded_stamp(&r) {
                 return Err(invalid("File changed before reverse operation"));
             }
-            if !j.state().pending_intent { j.undo_intent(index)?; }
+            if !j.state().pending_intent {
+                j.undo_intent(index)?;
+            }
             source.rename_no_replace(&dir, &file_identity(&r), &r.source)?;
             source.verify_location(&dir, &r.source)?;
             if source.stamp()? != recorded_stamp(&r) {
@@ -659,7 +915,11 @@ fn restore_at(
             j.undo_applied(index)
         })();
         if let Err(e) = result {
-            return Ok(Outcome::Stopped { journal: path, applied: total - j.state().applied, reason: e.to_string() });
+            return Ok(Outcome::Stopped {
+                journal: path,
+                applied: total - j.state().applied,
+                reason: e.to_string(),
+            });
         }
         progress(total - j.state().applied, total);
     }
@@ -668,27 +928,42 @@ fn restore_at(
         let r = location.original;
         let dir = checked_directory(&directory_path(&r), &dir_identity(&r))?;
         if dir.open_source(&r.source, false)?.stamp()? != recorded_stamp(&r) {
-            return Ok(Outcome::Stopped { journal: path, applied: total, reason: "Restored file changed".into() });
+            return Ok(Outcome::Stopped {
+                journal: path,
+                applied: total,
+                reason: "Restored file changed".into(),
+            });
         }
     }
     j.restored()?;
     drop(j);
     Ok(match storage.archive(&path) {
-        Ok(journal) => Outcome::Completed { journal, operations: total },
-        Err(error) => Outcome::CompletedUnarchived { journal: path, operations: total, reason: error.to_string() },
+        Ok(journal) => Outcome::Completed {
+            journal,
+            operations: total,
+        },
+        Err(error) => Outcome::CompletedUnarchived {
+            journal: path,
+            operations: total,
+            reason: error.to_string(),
+        },
     })
 }
 
 /// A crash after completion but before moving app metadata must not require
 /// a user-file mutation. Only terminal records are eligible.
 pub fn recovery_is_terminal(name: &str) -> io::Result<bool> {
-    if !job_name(name) { return Err(invalid("Invalid journal name")); }
+    if !job_name(name) {
+        return Err(invalid("Invalid journal name"));
+    }
     let state = owned_record(&program_dir()?.join("data/recovery").join(name))?;
     Ok((state.complete || state.restored) && !state.pending_intent)
 }
 
 pub fn archive_terminal(name: &str) -> io::Result<PathBuf> {
-    if !job_name(name) { return Err(invalid("Invalid journal name")); }
+    if !job_name(name) {
+        return Err(invalid("Invalid journal name"));
+    }
     let storage = Storage::open(&program_dir()?)?;
     storage.archive(&storage.recovery.join(name))
 }
@@ -698,22 +973,38 @@ mod tests {
     use super::*;
     #[test]
     fn native_swap_and_journal() {
-        let root = std::env::temp_dir().join(format!("renamexar-executor-test-{}-{}",
-            std::process::id(), SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
+        let root = std::env::temp_dir().join(format!(
+            "renamexar-executor-test-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
         fs::create_dir(&root).unwrap();
         let files = root.join("files");
         fs::create_dir(&files).unwrap();
         fs::write(files.join("a.txt"), b"a").unwrap();
         fs::write(files.join("b.txt"), b"b").unwrap();
         let requests = vec![
-            RequestedChange { captured: Captured::capture(&files.join("a.txt")).unwrap(), target: "b.txt".into() },
-            RequestedChange { captured: Captured::capture(&files.join("b.txt")).unwrap(), target: "a.txt".into() },
+            RequestedChange {
+                captured: Captured::capture(&files.join("a.txt")).unwrap(),
+                target: "b.txt".into(),
+            },
+            RequestedChange {
+                captured: Captured::capture(&files.join("b.txt")).unwrap(),
+                target: "a.txt".into(),
+            },
         ];
         let plan = prepare(requests).unwrap();
         assert_eq!(plan.changed_files(), 2);
         assert_eq!(plan.operations(), 3);
-        let outcome = run(plan, &root, &AtomicBool::new(false), |_,_| {}).unwrap();
-        let Outcome::Completed { journal, operations: 3 } = outcome else {
+        let outcome = run(plan, &root, &AtomicBool::new(false), |_, _| {}).unwrap();
+        let Outcome::Completed {
+            journal,
+            operations: 3,
+        } = outcome
+        else {
             panic!("Unexpected outcome: {outcome:?}");
         };
         let state = crate::recovery::inspect(&journal).unwrap();
@@ -726,8 +1017,10 @@ mod tests {
         assert_eq!(list_history(&root.join("data/history")).unwrap().len(), 1);
         let name = journal.file_name().unwrap().to_str().unwrap();
         let review = review_at(&root, name, true).unwrap();
-        let restored = restore_at(&root, review, &AtomicBool::new(false), |_,_| {}).unwrap();
-        let Outcome::Completed { journal, .. } = restored else { panic!("Undo failed: {restored:?}"); };
+        let restored = restore_at(&root, review, &AtomicBool::new(false), |_, _| {}).unwrap();
+        let Outcome::Completed { journal, .. } = restored else {
+            panic!("Undo failed: {restored:?}");
+        };
         assert!(crate::recovery::inspect(&journal).unwrap().restored);
         assert_eq!(fs::read(files.join("a.txt")).unwrap(), b"a");
         assert_eq!(fs::read(files.join("b.txt")).unwrap(), b"b");
