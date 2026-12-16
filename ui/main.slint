@@ -296,7 +296,7 @@ export component MainWindow inherits Window {
             Label { text: root.active-path; color: Xar.muted; font-size: 11px; overflow: elide; horizontal-stretch: 1; }
             Action { label: "↑"; width: 32px; enabled: root.editable; clicked => { root.file-command(6); } }
             Action { label: "↓"; width: 32px; enabled: root.editable; clicked => { root.file-command(7); } }
-            LineEdit { text <=> root.override-text; width: 168px; enabled: root.editable; placeholder-text: root.english ? "Individual name" : "Individueller Name"; }
+            LineEdit { text <=> root.override-text; width: 168px; enabled: root.editable; placeholder-text: root.english ? "Name incl. suffix" : "Name mit Endung"; }
             Action { label: root.english ? "Apply" : "Setzen"; width: 62px; enabled: root.editable; clicked => { root.override-name(root.override-text,true); } }
             Action { label: root.english ? "Reset" : "Reset"; width: 56px; flat: true; enabled: root.editable; clicked => { root.override-name("",false); } }
         }

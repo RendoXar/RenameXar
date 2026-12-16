@@ -295,8 +295,8 @@ impl Controller {
                 .chain(
                     Settings::samples(en)
                         .into_iter()
-                        .chain(self.prefs.profiles.iter().cloned())
-                        .map(|p| SharedString::from(p.name)),
+                        .map(|p| SharedString::from(format!("{}: {}", t(en, "Beispiel", "Sample"), p.name)))
+                        .chain(self.prefs.profiles.iter().map(|p| SharedString::from(p.name.as_str()))),
                 )
                 .collect(),
         ));
@@ -318,7 +318,9 @@ impl Controller {
         ui.set_active_rule(self.active_rule.map_or(-1, |i| i as i32));
         let active = self
             .active_file
-            .and_then(|id| self.job.files().iter().find(|f| f.id() == id));
+            .and_then(|id| {
+                self.job.files().iter().find(|f| f.id() == id && self.job.is_visible(f))
+            });
         if let Some(f) = active {
             ui.set_active_file(f.id().to_string().into());
             ui.set_active_path(f.path().to_string_lossy().as_ref().into());
@@ -493,9 +495,13 @@ impl Controller {
         if !self.editable() {
             return;
         }
-        self.active_file = id.parse().ok();
+        let id = id.parse::<u64>().ok();
+        let file = id.and_then(|id| self.job.files().iter().find(|f| {
+            f.id() == id && self.job.is_visible(f)
+        }));
+        self.active_file = file.map(|f| f.id());
         if let Some(ui) = self.ui.upgrade() {
-            ui.set_override_text("".into());
+            ui.set_override_text(file.and_then(|f| f.target_override()).unwrap_or_default().into());
         }
         self.refresh();
     }
@@ -689,8 +695,9 @@ impl Controller {
                         per_folder: ui.get_per_folder(),
                     };
                     p.validate().map_err(|e| e.to_string())?;
-                    if Settings::samples(en)
+                    if Settings::samples(false)
                         .iter()
+                        .chain(Settings::samples(true).iter())
                         .chain(self.prefs.profiles.iter())
                         .any(|x| x.name.to_uppercase() == p.name.to_uppercase())
                     {

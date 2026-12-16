@@ -33,6 +33,9 @@ impl FileEntry {
     pub fn captured(&self) -> Option<&crate::executor::Captured> {
         self.captured.as_ref()
     }
+    pub fn target_override(&self) -> Option<&str> {
+        self.target_override.as_deref()
+    }
     pub fn selected(&self) -> bool {
         self.selected
     }
@@ -149,6 +152,9 @@ fn inspect_path(path: &Path) -> io::Result<Metadata> {
 impl Job {
     pub fn files(&self) -> &[FileEntry] {
         &self.files
+    }
+    pub fn is_visible(&self, file: &FileEntry) -> bool {
+        visible(&file.path, self.extension_filter.as_deref())
     }
     pub fn rules(&self) -> &[Entry] {
         &self.rules
@@ -416,7 +422,10 @@ impl Job {
                     let engine = engine.as_ref().map_err(Clone::clone)?;
                     validate_name(name).map_err(str::to_owned)?;
                     let value = match &file.target_override {
-                        Some(value) => value.clone(),
+                        Some(value) => {
+                            engine.validate_override(name, value)?;
+                            value.clone()
+                        }
                         None => engine.apply(
                             name,
                             &Context {
@@ -623,6 +632,8 @@ mod tests {
             ..Job::default()
         };
         job.set_override(1, Some("NUL.txt".into()));
+        assert!(!job.preview().can_check());
+        job.set_override(1, Some("b.png".into()));
         assert!(!job.preview().can_check());
         job.set_override(1, Some("b.jpg".into()));
         assert!(job.preview().can_check());
