@@ -39,6 +39,9 @@ impl Engine {
         let mut compiled = Vec::new();
         for entry in entries.iter().filter(|e| e.enabled) {
             compiled.push(match &entry.rule {
+                Rule::Replace { from, .. } | Rule::RemoveText(from) if from.is_empty() => {
+                    return Err("Empty search text".into());
+                }
                 Rule::Regex { pattern, replacement } => Compiled::Regex(
                     Regex::new(pattern).map_err(|e| e.to_string())?,
                     replacement.clone(),
@@ -103,10 +106,11 @@ impl Engine {
                             let end = rest.find('>').ok_or("Unclosed template token")?;
                             match &rest[1..end] {
                                 "Name" => result.push_str(base),
-                                "Nummer" => result.push_str(&(context.index.checked_add(1).ok_or("Index overflow")?).to_string()),
-                                "Ordner" => result.push_str(context.folder),
-                                "Erstellt" => result.push_str(context.created),
-                                "Geaendert" | "Geändert" => result.push_str(context.modified),
+                                "Nummer" | "Number" => result.push_str(&(context.index.checked_add(1).ok_or("Index overflow")?).to_string()),
+                                "Ordner" | "Folder" if !context.folder.is_empty() => result.push_str(context.folder),
+                                "Erstellt" | "Created" if !context.created.is_empty() => result.push_str(context.created),
+                                "Geaendert" | "Geändert" | "Modified" if !context.modified.is_empty() => result.push_str(context.modified),
+                                "Ordner" | "Folder" | "Erstellt" | "Created" | "Geaendert" | "Geändert" | "Modified" => return Err("Template metadata unavailable".into()),
                                 _ => return Err("Unknown template token".into()),
                             }
                             rest = &rest[end + 1..];
