@@ -165,19 +165,48 @@ pub(crate) fn download(offer: Offer) -> Result<Package> {
     }
     Ok(Package { offer, bytes, hash })
 }
-fn read_bounded(path: &Path, max: u64) -> Result<Vec<u8>> {
-    if !regular(path) {
-        return Err("Unsafe update file".into());
-    }
+#[cfg(windows)]
+fn metadata_handle(path: &Path, mutate: bool) -> Result<(renamexar::platform::Directory, renamexar::platform::Source)> {
+    let path = std::path::absolute(path)?;
+    let dir = renamexar::platform::Directory::open(path.parent().ok_or("Missing update parent")?)?;
+    let name = path.file_name().and_then(|n| n.to_str()).ok_or("Invalid update filename")?;
+    let source = dir.open_metadata(name, mutate)?;
+    Ok((dir, source))
+}
+
+fn read_limited(reader: impl Read, max: u64) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
-    fs::File::open(path)?
-        .take(max + 1)
-        .read_to_end(&mut bytes)?;
+    reader.take(max + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > max {
         return Err("Update file exceeds permitted size".into());
     }
     Ok(bytes)
 }
+fn read_bounded(path: &Path, max: u64) -> Result<Vec<u8>> {
+    #[cfg(windows)]
+    {
+        let (_dir, source) = metadata_handle(path, false)?;
+        let before = source.stamp()?;
+        let bytes = read_limited(source.metadata_reader()?, max)?;
+        if source.stamp()? != before {
+            return Err("Update file changed during read".into());
+        }
+        Ok(bytes)
+    }
+    #[cfg(not(windows))]
+    {
+        if !regular(path) { return Err("Unsafe update file".into()); }
+        read_limited(fs::File::open(path)?, max)
+    }
+}
+
+fn verify_hash(path: &Path, expected: &str) -> Result<()> {
+    if sha(&read_bounded(path, MAX_EXE)?) != expected {
+        return Err(format!("Unexpected executable bytes: {}", path.display()).into());
+    }
+    Ok(())
+}
+
 fn write_new(path: &Path, bytes: &[u8]) -> Result<()> {
     let mut f = fs::OpenOptions::new()
         .write(true)
@@ -194,46 +223,62 @@ fn regular(path: &Path) -> bool {
     }
     fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && !m.file_type().is_symlink())
 }
-fn move_new(from: &Path, to: &Path) -> Result<()> {
+fn move_new(from: &Path, to: &Path, expected: &str) -> Result<()> {
     #[cfg(windows)]
     {
-        use std::os::windows::ffi::OsStrExt;
-        use windows_sys::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_WRITE_THROUGH};
-        let wide = |p: &Path| {
-            p.as_os_str()
-                .encode_wide()
-                .chain(std::iter::once(0))
-                .collect::<Vec<_>>()
-        };
-        let a = wide(from);
-        let b = wide(to);
-        if unsafe { MoveFileExW(a.as_ptr(), b.as_ptr(), MOVEFILE_WRITE_THROUGH) } == 0 {
-            return Err(std::io::Error::last_os_error().into());
+        let (source_dir, source) = metadata_handle(from, true)?;
+        let before = source.stamp()?;
+        let bytes = read_limited(source.metadata_reader()?, MAX_EXE)?;
+        if sha(&bytes) != expected || source.stamp()? != before {
+            return Err(format!("Unexpected source executable: {}", from.display()).into());
         }
+        let name = to.file_name().and_then(|n| n.to_str()).ok_or("Invalid update target")?;
+        let old_name = from.file_name().and_then(|n| n.to_str()).ok_or("Invalid update source")?;
+        let target_dir = renamexar::platform::Directory::open(
+            &std::path::absolute(to.parent().ok_or("Missing target parent")?)?,
+        )?;
+        source.move_metadata_as(&source_dir, &target_dir, old_name, name)?;
+        if source.stamp()? != before {
+            return Err("Executable metadata changed during movement".into());
+        }
+        drop(source);
+        verify_hash(to, expected)?;
     }
     #[cfg(not(windows))]
     {
-        if !absent(to) {
-            return Err("Destination occupied".into());
-        }
+        verify_hash(from, expected)?;
+        if !absent(to) { return Err("Destination occupied".into()); }
         fs::rename(from, to)?;
+        verify_hash(to, expected)?;
     }
     Ok(())
 }
-pub(crate) fn pending_stage() -> Result<bool> {
-    let root = renamexar::settings::program_dir()?;
+
+fn stage_remnants(root: &Path) -> Result<Vec<PathBuf>> {
+    let mut paths = Vec::new();
     for entry in fs::read_dir(root)? {
         let entry = entry?;
-        if entry
-            .file_name()
-            .to_string_lossy()
-            .to_ascii_lowercase()
-            .starts_with(PREFIX)
-        {
-            return Ok(true);
+        let name = entry.file_name();
+        if !name.to_string_lossy().to_ascii_lowercase().starts_with(PREFIX) {
+            continue;
         }
+        let kind = entry.file_type()?;
+        // Ordinary foreign files with a similar name are not staging
+        // directories. Reparse points and unclear directories remain blocked.
+        if kind.is_file() && !kind.is_symlink() {
+            #[cfg(windows)]
+            if renamexar::platform::reject_reparse_ancestors(&entry.path()).is_err() {
+                paths.push(entry.path());
+            }
+            continue;
+        }
+        paths.push(entry.path());
     }
-    Ok(false)
+    paths.sort();
+    Ok(paths)
+}
+pub(crate) fn pending_stage() -> Result<Vec<PathBuf>> {
+    stage_remnants(&renamexar::settings::program_dir()?)
 }
 #[cfg(windows)]
 fn require_no_recovery(root: &Path) -> Result<()> {
@@ -313,8 +358,9 @@ pub(crate) fn stage(p: &Package, en: bool) -> Result<()> {
     let root = exe.parent().ok_or("Missing program directory")?;
     renamexar::platform::reject_reparse_ancestors(&exe)?;
     require_no_recovery(root)?;
-    if pending_stage()? {
-        return Err("An earlier update staging directory remains; retain its recovery files and inspect it before updating".into());
+    let remnants = pending_stage()?;
+    if !remnants.is_empty() {
+        return Err(format!("Earlier update staging retained; inspect before updating: {}", remnants.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join("; ")).into());
     }
     let mut parent_lock = PARENT_LOCK.lock().map_err(|_| "Update lock unavailable")?;
     if parent_lock.is_some() {
@@ -344,10 +390,9 @@ pub(crate) fn stage(p: &Package, en: bool) -> Result<()> {
         *parent_lock = Some(lock);
         Ok(())
     })();
-    if prepared.is_err() {
-        clean(&dir);
-    }
-    prepared
+    // A failed stage may contain incomplete or externally replaced entries.
+    // Preserve it with its exact path rather than deleting by filename.
+    prepared.map_err(|error| format!("{error}; staging retained: {}", dir.display()).into())
 }
 #[cfg(not(windows))]
 pub(crate) fn stage(_: &Package, _: bool) -> Result<()> {
@@ -358,29 +403,33 @@ pub(crate) fn stage(_: &Package, _: bool) -> Result<()> {
 fn absent(path: &Path) -> bool {
     matches!(fs::symlink_metadata(path),Err(e) if e.kind()==std::io::ErrorKind::NotFound)
 }
-fn swap(target: &Path, new: &Path, backup: &Path) -> Result<()> {
+fn swap(target: &Path, new: &Path, backup: &Path, original_hash: &str, update_hash: &str) -> Result<()> {
     if !regular(target) || !regular(new) || !absent(backup) {
         return Err("Unsafe update paths".into());
     }
-    move_new(target, backup)?;
+    move_new(target, backup, original_hash)?;
     // If the second move fails, the caller restores from the still-intact backup.
-    move_new(new, target)?;
+    move_new(new, target, update_hash)?;
     Ok(())
 }
-fn restore_previous(target: &Path, new: &Path, backup: &Path) -> Result<()> {
+fn restore_previous(target: &Path, new: &Path, backup: &Path, original_hash: &str, update_hash: &str) -> Result<()> {
     if !regular(backup) {
         return Err("Recovery executable missing or unsafe".into());
     }
     let original = read_bounded(backup, MAX_EXE)?;
+    if sha(&original) != original_hash {
+        return Err("Recovery executable does not match the previous version; retained".into());
+    }
     if !absent(target) {
         if !regular(target) || !absent(new) {
             return Err("Unsafe recovery paths; backup retained".into());
         }
-        move_new(target, new)?;
+        // A foreign regular file at the executable path must never be moved.
+        move_new(target, new, update_hash)?;
     }
     // Keep an independent backup until the restored process confirms startup.
     write_new(target, &original)?;
-    if fs::read(target)? != original {
+    if read_bounded(target, MAX_EXE)? != original {
         return Err("Restored executable verification failed; backup retained".into());
     }
     Ok(())
@@ -401,7 +450,7 @@ fn wait_for_start(
         if child.try_wait()?.is_some() {
             return Ok(Startup::Exited);
         }
-        if regular(ready) && fs::read(ready).is_ok_and(|bytes| bytes == b"ready") {
+        if regular(ready) && read_bounded(ready, 5).is_ok_and(|bytes| bytes == b"ready") {
             return Ok(Startup::Ready);
         }
         if Instant::now() >= deadline {
@@ -441,7 +490,7 @@ fn clear_ready(dir: &Path) -> Result<()> {
     }
     Ok(())
 }
-fn finish(dir: &Path, outcome: &[u8]) -> Result<()> {
+fn finish(dir: &Path, outcome: &[u8], original_hash: &str) -> Result<()> {
     let backup = dir.join("old.exe");
     if !absent(&backup) && !regular(&backup) {
         return Err("Unsafe recovery file".into());
@@ -450,19 +499,32 @@ fn finish(dir: &Path, outcome: &[u8]) -> Result<()> {
     // If the marker cannot be written, the backup remains intact.
     write_new(&dir.join("done"), outcome)?;
     if regular(&backup) {
-        fs::remove_file(backup)?;
+        #[cfg(windows)]
+        {
+            let (directory, source) = metadata_handle(&backup, true)?;
+            if sha(&read_limited(source.metadata_reader()?, MAX_EXE)?) != original_hash {
+                return Err("Unexpected recovery file; retained".into());
+            }
+            source.delete_metadata(&directory, "old.exe")?;
+        }
+        #[cfg(not(windows))]
+        {
+            verify_hash(&backup, original_hash)?;
+            fs::remove_file(backup)?;
+        }
     }
     Ok(())
 }
 #[cfg(windows)]
-fn restart_original(dir: &Path, target: &Path, name: &str, en: bool, reason: &str) -> Result<()> {
+fn restart_original(dir: &Path, target: &Path, name: &str, en: bool, reason: &str, original_hash: &str, update_hash: &str) -> Result<()> {
     let backup = dir.join("old.exe");
     if !absent(&backup) {
-        restore_previous(target, &dir.join("new.exe"), &backup)?;
+        restore_previous(target, &dir.join("new.exe"), &backup, original_hash, update_hash)?;
     }
     if !regular(target) {
         return Err("Original executable unavailable".into());
     }
+    verify_hash(target, original_hash)?;
     clear_ready(dir)?;
     let root = target.parent().ok_or("Missing program directory")?;
     let mut child = Command::new(target)
@@ -474,7 +536,7 @@ fn restart_original(dir: &Path, target: &Path, name: &str, en: bool, reason: &st
         .current_dir(root)
         .spawn()?;
     match wait_for_start(&mut child, &dir.join("ready"), Duration::from_secs(40))? {
-        Startup::Ready => finish(dir, b"rollback"),
+        Startup::Ready => finish(dir, b"rollback", original_hash),
         Startup::Exited => Err(t(
             en,
             "Die wiederhergestellte Version wurde vor der Startbestätigung beendet.",
@@ -520,6 +582,8 @@ fn helper(en: bool) -> Result<()> {
         return Err("Incomplete or unsafe update".into());
     }
     let expected = String::from_utf8(read_bounded(&dir.join("expected.sha256"), 64)?)?;
+    // The running helper is a copy of the previous executable.
+    let original_hash = sha(&read_bounded(&exe, MAX_EXE)?);
     let bytes = read_bounded(&new, MAX_EXE)?;
     if bytes.len() as u64 > MAX_EXE || !bytes.starts_with(b"MZ") || sha(&bytes) != expected {
         return Err(t(
@@ -573,7 +637,7 @@ fn helper(en: bool) -> Result<()> {
         return Err("Staged update changed while waiting; original retained".into());
     }
     drop(bytes);
-    if let Err(e) = swap(&target, &new, &backup) {
+    if let Err(e) = swap(&target, &new, &backup, &original_hash, &expected) {
         let reason = format!(
             "{}: {e}",
             t(
@@ -582,8 +646,9 @@ fn helper(en: bool) -> Result<()> {
                 "Executable replacement failed"
             )
         );
-        return restart_original(dir, &target, name, en, &reason);
+        return restart_original(dir, &target, name, en, &reason, &original_hash, &expected);
     }
+    verify_hash(&target, &expected)?;
     let mut child = match Command::new(&target)
         .arg("--xar-updated")
         .arg(name)
@@ -600,11 +665,14 @@ fn helper(en: bool) -> Result<()> {
                     "The new version could not launch"
                 )
             );
-            return restart_original(dir, &target, name, en, &reason);
+            return restart_original(dir, &target, name, en, &reason, &original_hash, &expected);
         }
     };
     let reason = match wait_for_start(&mut child, &dir.join("ready"), Duration::from_secs(40)) {
-        Ok(Startup::Ready) => return finish(dir, b"ok"),
+        Ok(Startup::Ready) => {
+            verify_hash(&target, &expected)?;
+            return finish(dir, b"ok", &original_hash);
+        }
         Ok(Startup::Exited) => t(
             en,
             "Die neue Version wurde vor der Startbestätigung beendet.",
@@ -629,7 +697,7 @@ fn helper(en: bool) -> Result<()> {
     // Only the specific child we launched may be stopped. Never kill by name.
     // Do not touch the installed executable if its process cannot be stopped.
     stop_child(&mut child)?;
-    restart_original(dir, &target, name, en, &reason)
+    restart_original(dir, &target, name, en, &reason, &original_hash, &expected)
 }
 /// Entry point before any window or single-instance guard is created.
 pub fn helper_mode() -> bool {
@@ -670,8 +738,13 @@ pub fn acknowledge_start() {
         if write_new(&ready,b"ready").is_err(){return;}
         thread::spawn(move||{
             for _ in 0..300{
-                if regular(&dir.join("done"))&&absent(&dir.join("old.exe")){
-                    let confirmed_rollback=fs::read(dir.join("done")).is_ok_and(|b|b==b"rollback");
+                if absent(&dir.join("old.exe")){
+                    let Ok(outcome) = read_bounded(&dir.join("done"), 8) else {
+                        thread::sleep(Duration::from_millis(250));
+                        continue;
+                    };
+                    if outcome != b"ok" && outcome != b"rollback" {return;}
+                    let confirmed_rollback=outcome==b"rollback";
                     // The helper exits without showing a blocking rollback dialog.
                     // Retry while Windows still holds the helper executable open.
                     for _ in 0..40{clean(&dir);if !dir.exists(){break;}thread::sleep(Duration::from_millis(250));}
@@ -681,6 +754,10 @@ pub fn acknowledge_start() {
                             if dir.exists(){message.push_str(&format!("\n\n{}: {}",t(en,"Temporäre Dateien konnten nicht vollständig entfernt werden","Temporary files could not be fully removed"),dir.display()));}
                             rfd::MessageDialog::new().set_title(PRODUCT).set_description(message).set_level(rfd::MessageLevel::Warning).show();
                         }
+                    }
+                    if dir.exists() && !confirmed_rollback {
+                        let en = renamexar::settings::load().map(|s|s.english).unwrap_or(false);
+                        rfd::MessageDialog::new().set_title(PRODUCT).set_description(format!("{}: {}",t(en,"Update abgeschlossen; temporäre Dateien verblieben","Update completed; temporary files remain"),dir.display())).set_level(rfd::MessageLevel::Warning).show();
                     }
                     return;
                 }
@@ -727,11 +804,11 @@ mod tests {
         let backup = dir.join("old.exe");
         fs::write(&target, b"old").unwrap();
         fs::write(&new, b"new").unwrap();
-        swap(&target, &new, &backup).unwrap();
+        swap(&target, &new, &backup, &sha(b"old"), &sha(b"new")).unwrap();
         assert_eq!(fs::read(&target).unwrap(), b"new");
         assert_eq!(fs::read(&backup).unwrap(), b"old");
         fs::write(&new, b"other").unwrap();
-        assert!(swap(&target, &new, &backup).is_err());
+        assert!(swap(&target, &new, &backup, &sha(b"new"), &sha(b"other")).is_err());
         assert_eq!(fs::read(&target).unwrap(), b"new");
         for file in [target, new, backup] {
             fs::remove_file(file).unwrap();
@@ -759,12 +836,12 @@ mod tests {
         let backup = dir.join("old.exe");
         fs::write(&target, b"previous").unwrap();
         fs::write(&new, b"replacement").unwrap();
-        swap(&target, &new, &backup).unwrap();
-        restore_previous(&target, &new, &backup).unwrap();
+        swap(&target, &new, &backup, &sha(b"previous"), &sha(b"replacement")).unwrap();
+        restore_previous(&target, &new, &backup, &sha(b"previous"), &sha(b"replacement")).unwrap();
         assert_eq!(fs::read(&target).unwrap(), b"previous");
         assert_eq!(fs::read(&backup).unwrap(), b"previous");
         assert_eq!(fs::read(&new).unwrap(), b"replacement");
-        finish(&dir, b"rollback").unwrap();
+        finish(&dir, b"rollback", &sha(b"previous")).unwrap();
         assert!(absent(&backup));
         assert_eq!(fs::read(dir.join("done")).unwrap(), b"rollback");
         clean(&dir);
@@ -780,14 +857,45 @@ mod tests {
         fs::write(&target, b"replacement").unwrap();
         fs::write(&new, b"unknown").unwrap();
         fs::write(&backup, b"previous").unwrap();
-        assert!(restore_previous(&target, &new, &backup).is_err());
+        assert!(restore_previous(&target, &new, &backup, &sha(b"previous"), &sha(b"replacement")).is_err());
         assert_eq!(fs::read(&target).unwrap(), b"replacement");
         assert_eq!(fs::read(&backup).unwrap(), b"previous");
         fs::write(dir.join("done"), b"occupied").unwrap();
-        assert!(finish(&dir, b"rollback").is_err());
+        assert!(finish(&dir, b"rollback", &sha(b"previous")).is_err());
         assert_eq!(fs::read(&backup).unwrap(), b"previous");
         fs::remove_dir_all(dir).unwrap(); // isolated test-owned directory only
     }
+    #[test]
+    fn foreign_target_is_not_moved_during_rollback() {
+        let dir = test_directory("foreign");
+        let target = dir.join("app.exe");
+        let new = dir.join("new.exe");
+        let backup = dir.join("old.exe");
+        fs::write(&target, b"foreign").unwrap();
+        fs::write(&backup, b"previous").unwrap();
+        assert!(restore_previous(&target, &new, &backup, &sha(b"previous"), &sha(b"replacement")).is_err());
+        assert_eq!(fs::read(&target).unwrap(), b"foreign");
+        assert_eq!(fs::read(&backup).unwrap(), b"previous");
+        assert!(absent(&new));
+        fs::remove_file(target).unwrap();
+        fs::remove_file(backup).unwrap();
+        fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn unrelated_prefix_file_does_not_block_updates() {
+        let root = test_directory("prefix");
+        let foreign = root.join(format!("{PREFIX}notes.txt"));
+        fs::write(&foreign, b"keep").unwrap();
+        assert!(stage_remnants(&root).unwrap().is_empty());
+        let unclear = root.join(format!("{PREFIX}unclear"));
+        fs::create_dir(&unclear).unwrap();
+        assert_eq!(stage_remnants(&root).unwrap(), vec![unclear.clone()]);
+        fs::remove_dir(unclear).unwrap();
+        fs::remove_file(foreign).unwrap();
+        fs::remove_dir(root).unwrap();
+    }
+
     #[test]
     fn restore_after_interrupted_swap() {
         let dir = test_directory("interrupted");
@@ -796,7 +904,7 @@ mod tests {
         let backup = dir.join("old.exe");
         fs::write(&backup, b"previous").unwrap();
         fs::write(&new, b"replacement").unwrap();
-        restore_previous(&target, &new, &backup).unwrap();
+        restore_previous(&target, &new, &backup, &sha(b"previous"), &sha(b"replacement")).unwrap();
         assert_eq!(fs::read(&target).unwrap(), b"previous");
         assert_eq!(fs::read(&backup).unwrap(), b"previous");
         fs::remove_dir_all(dir).unwrap();

@@ -256,7 +256,7 @@ impl Directory {
     }
 
     /// Only application metadata readers may request data access.
-    pub(crate) fn open_metadata(&self, name: &str, mutate: bool) -> io::Result<Source> {
+    pub fn open_metadata(&self, name: &str, mutate: bool) -> io::Result<Source> {
         self.open_checked(name, mutate, true)
     }
 
@@ -323,7 +323,7 @@ impl Source {
         stamp(&self.file)
     }
 
-    pub(crate) fn metadata_reader(&self) -> io::Result<&File> {
+    pub fn metadata_reader(&self) -> io::Result<&File> {
         if !self.metadata {
             return Err(invalid("Not an application metadata handle"));
         }
@@ -331,7 +331,7 @@ impl Source {
     }
 
     /// Called only after the journal on this exact handle has been validated.
-    pub(crate) fn delete_metadata(&self, directory: &Directory, name: &str) -> io::Result<()> {
+    pub fn delete_metadata(&self, directory: &Directory, name: &str) -> io::Result<()> {
         if !self.metadata || !self.for_rename || self.directory != directory.id {
             return Err(invalid("Unconfirmed metadata removal"));
         }
@@ -354,11 +354,22 @@ impl Source {
     }
 
     /// Cross-directory movement is restricted to validated application metadata.
-    pub(crate) fn move_metadata(
+    pub fn move_metadata(
         &self,
         from: &Directory,
         to: &Directory,
         name: &str,
+    ) -> io::Result<()> {
+        self.move_metadata_as(from, to, name, name)
+    }
+
+    /// Only for validated application-owned data and updater executables.
+    pub fn move_metadata_as(
+        &self,
+        from: &Directory,
+        to: &Directory,
+        source_name: &str,
+        target_name: &str,
     ) -> io::Result<()> {
         if !self.metadata || !self.for_rename || self.directory != from.id
             || self.id.volume != to.id.volume
@@ -366,9 +377,9 @@ impl Source {
             return Err(invalid("Unconfirmed metadata movement"));
         }
         let (_, _source_pins) = from.pin_path()?;
-        self.verify_location(from, name)?;
+        self.verify_location(from, source_name)?;
         self.verify_identity_and_type(&self.id)?;
-        self.rename_into(to, name)
+        self.rename_into(to, target_name)
     }
 
     fn verify_identity_and_type(&self, expected: &Identity) -> io::Result<()> {
