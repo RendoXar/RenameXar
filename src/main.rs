@@ -10,6 +10,8 @@ slint::include_modules!();
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(windows)]
     native_dialog::helper_mode();
+    #[cfg(windows)]
+    let _instance = Instance::acquire()?;
     slint::BackendSelector::new()
         .backend_name("winit".into())
         .renderer_name("software".into())
@@ -61,4 +63,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
     ui.run()?;
     Ok(())
+}
+
+
+#[cfg(windows)]
+struct Instance(windows_sys::Win32::Foundation::HANDLE);
+#[cfg(windows)]
+impl Instance {
+    fn acquire()->std::io::Result<Self>{
+        use windows_sys::Win32::{Foundation::{CloseHandle,GetLastError,ERROR_ALREADY_EXISTS},System::Threading::CreateMutexW};
+        let name:Vec<u16>="Local\\RendoXar.RenameXar".encode_utf16().chain(std::iter::once(0)).collect();
+        let handle=unsafe{CreateMutexW(std::ptr::null(),0,name.as_ptr())};
+        if handle.is_null(){return Err(std::io::Error::last_os_error());}
+        if unsafe{GetLastError()}==ERROR_ALREADY_EXISTS{
+            unsafe{CloseHandle(handle);}
+            return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists,"RenameXar is already running"));
+        }
+        Ok(Self(handle))
+    }
+}
+#[cfg(windows)]
+impl Drop for Instance {
+    fn drop(&mut self){unsafe{windows_sys::Win32::Foundation::CloseHandle(self.0);}}
 }

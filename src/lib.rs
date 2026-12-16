@@ -6,3 +6,4 @@ pub mod planner;
 pub mod platform;
 pub mod recovery;
 pub mod rules;
+pub mod settings;

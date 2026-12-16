@@ -2,6 +2,7 @@
 //! disconnected until recovery/settings integration and Windows acceptance.
 use crate::{FileRow, MainWindow, RuleRow};
 use renamexar::{files::{ImportReport, Job, Numbering}, rules::{Entry, Rule}};
+use renamexar::settings::{self, Profile, Settings};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use slint::winit_030::{winit, EventResult, WinitWindowAccessor};
 use std::{cell::RefCell, collections::HashSet, path::PathBuf, rc::Rc, sync::mpsc};
@@ -19,6 +20,8 @@ type Imported = (Job, ImportReport);
 pub struct Controller {
     ui: slint::Weak<MainWindow>,
     job: Job,
+    prefs: Settings,
+    history_details: Vec<String>,
     active_file: Option<u64>,
     active_rule: Option<usize>,
     draft_error: Option<String>,
@@ -30,13 +33,21 @@ pub struct Controller {
 }
 impl Controller {
     pub fn attach(ui: &MainWindow) -> Rc<RefCell<Self>> {
+        let (prefs, load_error) = match settings::load() {Ok(s)=>(s,None),Err(e)=>(Settings::default(),Some(e.to_string()))};
+        ui.set_english(prefs.english);
+        ui.set_history_limit(prefs.history_limit as i32);
+        if let Some(e)=load_error {ui.set_settings_message(e.clone().into());ui.set_status(e.into());}
         let state = Rc::new(RefCell::new(Self {
-            ui: ui.as_weak(), job: Job::default(), active_file: None, active_rule: None,
+            ui: ui.as_weak(), job: Job::default(), prefs, history_details: Vec::new(), active_file: None, active_rule: None,
             draft_error: None, importing: None, queued_drops: Vec::new(),
             #[cfg(windows)] pending: None,
             checking: None,
         }));
         macro_rules! bind {
+            ($callback:ident, || $method:ident()) => {{
+                let state = state.clone();
+                ui.$callback(move || state.borrow_mut().$method());
+            }};
             ($callback:ident, |$($arg:ident),*| $method:ident($($expr:expr),*)) => {{
                 let state = state.clone();
                 ui.$callback(move |$($arg),*| state.borrow_mut().$method($($expr),*));
@@ -59,6 +70,11 @@ impl Controller {
         bind!(on_language_changed, |en| language(en));
         bind!(on_check_job, || check_job());
         bind!(on_check_finished, || check_finished());
+        bind!(on_history_limit_changed, |limit| history_limit(limit));
+        bind!(on_profile_command, |command,index,name| profile_command(command,index,name));
+        bind!(on_open_history, || open_history());
+        bind!(on_select_history, |index| select_history(index));
+        bind!(on_reset_settings, || reset_settings());
         let weak = Rc::downgrade(&state);
         ui.window().on_winit_window_event(move |_,event| {
             if let (Some(state), winit::event::WindowEvent::DroppedFile(path)) = (weak.upgrade(),event) {
@@ -80,7 +96,7 @@ impl Controller {
     }
     fn english(&self) -> bool { self.ui.upgrade().is_some_and(|ui| ui.get_english()) }
     fn editable(&self) -> bool {
-        self.ui.upgrade().is_some_and(|ui| !ui.get_busy() && !ui.get_settings_open() && !ui.get_check_open())
+        self.ui.upgrade().is_some_and(|ui| !ui.get_busy() && !ui.get_settings_open() && !ui.get_check_open() && !ui.get_history_open())
     }
     fn status(&self, value: impl Into<SharedString>) {
         if let Some(ui) = self.ui.upgrade() { ui.set_status(value.into()); }
@@ -106,6 +122,8 @@ impl Controller {
                 selected:r.selected, invalid, changed:r.changed && !invalid }
         }).collect();
         ui.set_rows(model(rows));
+        ui.set_profiles(model(std::iter::once(t(en,"Profil laden","Load profile").into())
+            .chain(Settings::samples(en).into_iter().chain(self.prefs.profiles.iter().cloned()).map(|p|SharedString::from(p.name))).collect()));
         ui.set_rule_types(model(std::iter::once(t(en,"+ Regel hinzufügen","+ Add rule").into())
             .chain((0..13).map(|k| rule_label(k,en).into())).collect()));
         ui.set_rule_rows(model(self.job.rules().iter().map(|e| RuleRow {
@@ -235,10 +253,123 @@ impl Controller {
         if !self.editable() {return;}
         if let Some(id) = self.active_file {self.job.set_override(id,apply.then(|| value.to_string())); self.refresh();}
     }
+    fn save_prefs(&mut self, next: Settings) -> bool {
+        let Some(ui)=self.ui.upgrade() else{return false;};
+        match settings::save(&next) {
+            Ok(())=>{
+                self.prefs=next;
+                ui.set_english(self.prefs.english);
+                ui.set_history_limit(self.prefs.history_limit as i32);
+                ui.set_settings_message(t(self.prefs.english,"Gespeichert","Saved").into());
+                true
+            }
+            Err(e)=>{
+                ui.set_english(self.prefs.english);
+                ui.set_history_limit(self.prefs.history_limit as i32);
+                ui.set_settings_message(e.to_string().into());
+                false
+            }
+        }
+    }
     fn language(&mut self, en: bool) {
-        if let Some(ui) = self.ui.upgrade() {ui.set_english(en);}
-        self.load_editor();
+        let mut next=self.prefs.clone();next.english=en;
+        if self.save_prefs(next) {
+            // Do not discard an invalid in-progress numeric draft.
+            if self.draft_error.is_none(){self.load_editor();}
+            self.refresh();
+        }
+    }
+    fn history_limit(&mut self,limit:i32) {
+        let Ok(limit)=usize::try_from(limit) else{return;};
+        if ![20,50,100].contains(&limit){return;}
+        let mut next=self.prefs.clone();next.history_limit=limit;
+        if self.save_prefs(next) {
+            #[cfg(windows)]
+            if let Err(e)=renamexar::executor::trim_history(limit) {
+                if let Some(ui)=self.ui.upgrade(){ui.set_settings_message(e.to_string().into());}
+            }
+        }
+    }
+    fn reset_settings(&mut self) {
+        if self.save_prefs(Settings::default()) {
+            if let Some(ui)=self.ui.upgrade(){ui.set_profile_index(0);ui.set_profile_name("".into());}
+            if self.draft_error.is_none(){self.load_editor();}
+            self.refresh();
+        }
+    }
+    fn profile_command(&mut self, command:i32,index:i32,name:SharedString) {
+        let Some(ui)=self.ui.upgrade() else{return;};
+        if ui.get_busy() || ui.get_check_open() || ui.get_history_open(){return;}
+        let en=self.english();
+        let result=(||->Result<(),String>{
+            match command {
+                0=>{
+                    if self.draft_error.is_some(){return Err(t(en,"Ungültige Regel zuerst korrigieren.","Correct invalid rule first.").into());}
+                    let i=usize::try_from(index).map_err(|_|"Invalid profile")?.checked_sub(1).ok_or("Select a profile")?;
+                    let p=Settings::samples(en).into_iter().chain(self.prefs.profiles.iter().cloned()).nth(i).ok_or("Unknown profile")?;
+                    self.job.set_rules(p.rules);self.job.set_numbering(if p.per_folder{Numbering::PerFolder}else{Numbering::Global});
+                    ui.set_per_folder(p.per_folder);self.active_rule=Some(0);self.load_editor();
+                    ui.set_settings_message(t(en,"Profil geladen","Profile loaded").into());
+                    self.status(t(en,"Profil geladen","Profile loaded"));
+                }
+                1=>{
+                    if self.draft_error.is_some(){return Err(t(en,"Ungültige Regel","Invalid rule").into());}
+                    let p=Profile{name:name.trim().to_owned(),rules:self.job.rules().to_vec(),per_folder:ui.get_per_folder()};
+                    p.validate().map_err(|e|e.to_string())?;
+                    if Settings::samples(en).iter().chain(self.prefs.profiles.iter()).any(|x|x.name.to_uppercase()==p.name.to_uppercase()) {
+                        return Err(t(en,"Profilname bereits vorhanden","Profile name already exists").into());
+                    }
+                    let mut next=self.prefs.clone();next.profiles.push(p);
+                    if self.save_prefs(next){ui.set_profile_name("".into());ui.set_profile_index(0);}
+                }
+                2=>{
+                    let i=usize::try_from(index).map_err(|_|"Invalid profile")?.checked_sub(3).ok_or("Sample profile is read-only")?;
+                    let mut next=self.prefs.clone();if i>=next.profiles.len(){return Err("Unknown profile".into());}
+                    next.profiles.remove(i);if self.save_prefs(next){ui.set_profile_index(0);}
+                }
+                _=>return Err("Unknown profile action".into()),
+            }
+            Ok(())
+        })();
+        if let Err(e)=result {ui.set_settings_message(e.clone().into());self.status(e);}
         self.refresh();
+    }
+    fn open_history(&mut self) {
+        if !self.editable(){return;}
+        let Some(ui)=self.ui.upgrade() else{return;};
+        let en=self.english();
+        self.history_details.clear();
+        let mut rows:Vec<SharedString>=Vec::new();
+        let mut errors:Vec<String>=Vec::new();
+        #[cfg(windows)]
+        {
+            match renamexar::executor::recovery_pending() {
+                Ok(names)=>for name in names {
+                    rows.push(format!("{} · {}",t(en,"Wiederherstellung","Recovery"),name).into());
+                    self.history_details.push(format!("{}\n{}",name,t(en,"Offener Auftrag. Ausführung bleibt bis zur vollständigen Anbindung gesperrt.","Unresolved job. Execution remains disabled until integration is complete.")));
+                },
+                Err(e)=>errors.push(e.to_string()),
+            }
+            match renamexar::executor::history() {
+                Ok(entries)=>for entry in entries {
+                    let state=if entry.restored{t(en,"Wiederhergestellt","Restored")}else{t(en,"Abgeschlossen","Completed")};
+                    let timestamp=entry.created_ns/1_000_000_000;
+                    let date=u64::try_from(timestamp).ok().and_then(|secs|std::time::UNIX_EPOCH.checked_add(std::time::Duration::from_secs(secs)))
+                        .map(renamexar::files::date_utc).unwrap_or_default();
+                    rows.push(format!("{date} · {} {} · {state}",entry.files,t(en,"Dateien","files")).into());
+                    self.history_details.push(format!("{}\n{} {} · {state}",entry.name,entry.operations,t(en,"Operationen","operations")));
+                },
+                Err(e)=>errors.push(e.to_string()),
+            }
+        }
+        ui.set_history_rows(model(rows));
+        ui.set_history_detail(if errors.is_empty(){t(en,"Auftrag auswählen","Select a job").into()}else{errors.join("\n").into()});
+        ui.set_history_open(true);
+    }
+    fn select_history(&mut self,index:i32) {
+        if let Some(detail)=usize::try_from(index).ok().and_then(|i|self.history_details.get(i)){
+            if let Some(ui)=self.ui.upgrade(){ui.set_history_detail(detail.as_str().into());}
+        }
     }
 
     fn add_rule(&mut self, k: i32) {

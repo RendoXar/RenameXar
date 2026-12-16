@@ -35,7 +35,7 @@ component Action inherits Rectangle {
     horizontal-stretch: 0; vertical-stretch: 0;
     border-radius: 6px; border-width: root.navigation-tab || (root.flat && !keys.has-focus) ? 0px : 1px;
     border-color: root.enabled && (touch.has-hover || keys.has-focus) ? Xar.cyan : (root.primary && root.enabled ? #52717b : Xar.border);
-    background: root.navigation-tab ? transparent : (touch.has-hover && root.enabled ? #233039 : (root.path-field ? Xar.field : (root.flat ? transparent : #1d242a)));
+    background: root.primary && root.enabled ? (touch.has-hover ? #64ebfa : Xar.cyan) : (root.navigation-tab ? transparent : (touch.has-hover && root.enabled ? #233039 : (root.path-field ? Xar.field : (root.flat ? transparent : #1d242a))));
     accessible-role: button;
     accessible-label: root.label;
     accessible-enabled: root.enabled;
@@ -43,12 +43,12 @@ component Action inherits Rectangle {
     forward-focus: keys;
     if !root.icon-only: Label {
         text: root.label; font-size: 13px;
-        color: root.navigation-tab && root.selected ? Xar.cyan : (!root.enabled ? Xar.muted : (root.selected ? Xar.cyan : ((root.navigation-tab || root.flat) && !touch.has-hover ? Xar.muted : Xar.text)));
+        color: root.primary && root.enabled ? #04161e : (root.navigation-tab && root.selected ? Xar.cyan : (!root.enabled ? Xar.muted : (root.selected ? Xar.cyan : ((root.navigation-tab || root.flat) && !touch.has-hover ? Xar.muted : Xar.text))));
         x: root.path-field ? 10px : 0px;
         width: root.width - (root.path-field ? 20px : 0px);
         horizontal-alignment: root.path-field ? left : center;
         overflow: elide;
-        font-weight: 400;
+        font-weight: root.primary ? 700 : 400;
     }
     if root.icon-only: Image {
         x: (parent.width - self.width)/2; y: (parent.height - self.height)/2;
@@ -108,63 +108,6 @@ component ResizeZone inherits TouchArea {
     callback resize(int);
     pointer-event(event) => {if event.button == PointerEventButton.left && event.kind == PointerEventKind.down {root.resize(root.direction);}}
 }
-component PreviewPane inherits Rectangle {
-    in property <string> label;
-    in property <image> picture;
-    in property <bool> crop-mode: false;
-    in property <bool> crop-enabled: false;
-    in property <float> aspect: 1;
-    in property <float> crop-left: 0;
-    in property <float> crop-top: 0;
-    in property <float> crop-width: 1;
-    in property <float> crop-height: 1;
-    callback position(float, float);
-    background: Xar.field; border-color: Xar.border; border-width: 1px; border-radius: 6px;
-    Label { x: 12px; y: 8px; height: 24px; text: root.label; font-weight: 400; }
-    if !root.crop-mode: Image {
-        x: 8px; y: 40px; width: max(0px, parent.width - 16px); height: max(0px, parent.height - 48px);
-        source: root.picture; image-fit: contain;
-    }
-    if root.crop-mode: Rectangle {
-        width: min(max(0px, parent.width - 16px), max(0px, parent.height - 48px) * max(0.001, root.aspect));
-        height: self.width / max(0.001, root.aspect);
-        x: (parent.width - self.width) / 2;
-        y: 40px + (max(0px, parent.height - 48px) - self.height) / 2;
-        Image {width: parent.width; height: parent.height; source: root.picture; image-fit: fill;}
-        Rectangle {x: 0px; y: 0px; width: parent.width; height: parent.height * root.crop-top; background: #00000088;}
-        Rectangle {x: 0px; y: parent.height * (root.crop-top + root.crop-height); width: parent.width; height: parent.height - self.y; background: #00000088;}
-        Rectangle {x: 0px; y: parent.height * root.crop-top; width: parent.width * root.crop-left; height: parent.height * root.crop-height; background: #00000088;}
-        Rectangle {x: parent.width * (root.crop-left + root.crop-width); y: parent.height * root.crop-top; width: parent.width - self.x; height: parent.height * root.crop-height; background: #00000088;}
-        Rectangle {
-            x: parent.width * root.crop-left; y: parent.height * root.crop-top;
-            width: parent.width * root.crop-width; height: parent.height * root.crop-height;
-            border-width: 2px; border-color: Xar.cyan; background: transparent;
-        }
-        TouchArea {
-            enabled: root.crop-enabled && self.width > 0px && self.height > 0px;
-            pointer-event(event) => {
-                if event.button == PointerEventButton.left && event.kind == PointerEventKind.up {
-                    root.position(max(0, min(1, self.mouse-x / self.width)), max(0, min(1, self.mouse-y / self.height)));
-                }
-            }
-        }
-    }
-}
-
-component TextCard inherits Rectangle {
-    in property <TextRow> entry;
-    height: 72px;
-    Rectangle {x: 0px; y: 0px; width: parent.width; height: parent.height - 8px; background: Xar.panel; border-color: Xar.border; border-width: 1px; border-radius: 6px;}
-    HorizontalLayout {
-        x: 10px; y: 4px; width: parent.width - 20px; height: 24px; spacing: 8px;
-        Label {text: root.entry.title; font-weight: 400; overflow: elide; horizontal-stretch: 1;}
-        Label {text: root.entry.status; color: root.entry.severity == 2 ? Xar.error : (root.entry.severity == 1 ? Xar.warning : Xar.success); font-size: 11px;}
-    }
-    Label {x: 10px; y: 28px; width: parent.width - 20px; height: 31px; text: root.entry.detail; font-size: 11px; color: Xar.muted; wrap: word-wrap; overflow: elide; vertical-alignment: top;}
-}
-
-
-
 export component MainWindow inherits Window {
     title: "RenameXar";
     background: Xar.window;
@@ -201,7 +144,17 @@ export component MainWindow inherits Window {
     in property <string> check-message: "";
     in-out property <bool> check-open: false;
     in-out property <bool> settings-open: false;
-    property <bool> editable: !root.busy && !root.check-open && !root.settings-open;
+    in-out property <bool> history-open: false;
+    in-out property <int> settings-tab: 0;
+    in property <[string]> profiles;
+    in property <[string]> history-rows;
+    in property <string> history-detail: "";
+    in property <string> settings-message: "";
+    in-out property <string> profile-name: "";
+    in-out property <int> profile-index: 0;
+    in property <int> history-limit: 20;
+    in-out property <bool> reset-confirm: false;
+    property <bool> editable: !root.busy && !root.check-open && !root.settings-open && !root.history-open;
 
     callback window-command(int);
     callback pick(bool);
@@ -220,6 +173,11 @@ export component MainWindow inherits Window {
     callback language-changed(bool);
     callback check-job();
     callback check-finished();
+    callback history-limit-changed(int);
+    callback profile-command(int,int,string);
+    callback open-history();
+    callback select-history(int);
+    callback reset-settings();
 
     VerticalLayout {
         padding: 12px; spacing: 9px;
@@ -315,6 +273,7 @@ export component MainWindow inherits Window {
             height: 32px; spacing: 8px;
             Action { label: (root.collapsed ? "▸ " : "▾ ") + (root.english ? "Rules" : "Regeln"); flat: true; width: 86px; clicked => { root.collapsed = !root.collapsed; } }
             Rectangle { horizontal-stretch: 1; }
+            if !root.collapsed: ComboBox { model: root.profiles; width: 154px; enabled: root.editable; selected(value) => {if self.current-index > 0 {root.profile-command(0,self.current-index,""); self.current-index = 0;}} }
             if !root.collapsed: ComboBox { model: root.rule-types; width: 168px; enabled: root.editable; selected(value) => { if self.current-index > 0 {root.add-rule(self.current-index - 1); self.current-index = 0;} } }
             if !root.collapsed: XarCheckBox { text: root.english ? "Per folder" : "Je Ordner"; checked <=> root.per-folder; enabled: root.editable; toggled => {root.numbering-changed(self.checked);} }
         }
@@ -350,7 +309,7 @@ export component MainWindow inherits Window {
             Label {text: "/"; color: Xar.cyan; font-weight: 700;}
             Label {text: "by RendoXar"; font-size: 12px; font-weight: 700;}
             Action {label: root.english ? "Settings" : "Einstellungen"; flat: true; width: 94px; enabled: root.editable; clicked => {root.settings-open = true;} }
-            Action {label: root.english ? "History" : "Verlauf"; flat: true; width: 64px; enabled: false;}
+            Action {label: root.english ? "History" : "Verlauf"; flat: true; width: 64px; enabled: root.editable; clicked => {root.open-history();} }
             Label {text: root.status; color: Xar.muted; font-size: 11px; horizontal-stretch: 1; overflow: elide;}
             Action {label: root.english ? "Check job" : "Auftrag prüfen"; width: 144px; primary: true; enabled: root.editable && root.has-check; clicked => {root.check-job();} }
         }
@@ -359,18 +318,81 @@ export component MainWindow inherits Window {
         width: parent.width; height: parent.height; background: #00000088;
         TouchArea {}
         Rectangle {
-            width: min(460px,parent.width - 40px); height: 180px; background: Xar.panel; border-color: Xar.border; border-width: 1px; border-radius: 6px;
+            width: min(590px,parent.width - 40px); height: min(390px,parent.height-40px); background: Xar.panel; border-color: Xar.border; border-width: 1px; border-radius: 6px;
             TouchArea {}
             VerticalLayout {
                 padding: 18px; spacing: 10px;
-                Label {text: root.english ? "Settings · General" : "Einstellungen · Allgemein"; color: Xar.title; font-size: 19px; height: 28px;}
+                Label {text: root.english ? "Settings" : "Einstellungen"; color: Xar.title; font-size: 19px; height: 28px;}
                 HorizontalLayout {
                     height: 32px;
-                    Label {text: root.english ? "Language" : "Sprache"; horizontal-stretch: 1;}
-                    ComboBox {model: ["Deutsch","English"]; width: 160px; current-index: root.english ? 1 : 0; selected(value) => {root.language-changed(self.current-index == 1);} }
+                    Action {label: root.english ? "General" : "Allgemein"; width: 100px; navigation-tab: true; selected: root.settings-tab == 0; clicked => {root.settings-tab = 0;}}
+                    Action {label: root.english ? "Profiles" : "Profile"; width: 90px; navigation-tab: true; selected: root.settings-tab == 1; clicked => {root.settings-tab = 1;}}
+                    Action {label: "System"; width: 90px; navigation-tab: true; selected: root.settings-tab == 2; clicked => {root.settings-tab = 2;}}
+                    Rectangle {horizontal-stretch: 1;}
                 }
-                Label {text: root.english ? "Portable profiles and history are not connected yet." : "Portable Profile und Verlauf sind noch nicht angebunden."; color: Xar.muted; wrap: word-wrap; vertical-stretch: 1;}
-                HorizontalLayout { Rectangle {horizontal-stretch: 1;} Action {label: root.english ? "Close" : "Schließen"; width: 90px; clicked => {root.settings-open = false;}} }
+                if root.settings-tab == 0: VerticalLayout {
+                    spacing: 8px; vertical-stretch: 1;
+                    HorizontalLayout {
+                        height: 32px;
+                        Label {text: root.english ? "Language" : "Sprache"; horizontal-stretch: 1;}
+                        ComboBox {model: ["Deutsch","English"]; width: 160px; current-index: root.english ? 1 : 0; selected(value) => {root.language-changed(self.current-index == 1);} }
+                    }
+                    HorizontalLayout {
+                        height: 32px;
+                        Label {text: root.english ? "Completed jobs retained" : "Abgeschlossene Aufträge"; horizontal-stretch: 1;}
+                        ComboBox {model: ["20","50","100"]; width: 160px; current-index: root.history-limit == 100 ? 2 : (root.history-limit == 50 ? 1 : 0); selected(value) => {root.history-limit-changed(self.current-index == 2 ? 100 : (self.current-index == 1 ? 50 : 20));}}
+                    }
+                    Label {text: root.english ? "Unresolved jobs are never removed." : "Offene Wiederherstellungen werden niemals entfernt."; color: Xar.muted; wrap: word-wrap;}
+                    Rectangle {vertical-stretch: 1;}
+                }
+                if root.settings-tab == 1: VerticalLayout {
+                    spacing: 8px; vertical-stretch: 1;
+                    ComboBox {model: root.profiles; current-index <=> root.profile-index; height: 32px;}
+                    HorizontalLayout {
+                        Action {label: root.english ? "Load" : "Laden"; width: 90px; enabled: root.profile-index > 0; clicked => {root.profile-command(0,root.profile-index,"");}}
+                        Action {label: root.english ? "Delete" : "Löschen"; width: 90px; enabled: root.profile-index > 2; clicked => {root.profile-command(2,root.profile-index,"");}}
+                        Rectangle {horizontal-stretch: 1;}
+                    }
+                    Label {text: root.english ? "Save current rule chain as a profile" : "Aktuelle Regelkette als Profil speichern"; height: 24px;}
+                    HorizontalLayout {
+                        LineEdit {text <=> root.profile-name; placeholder-text: root.english ? "New profile name" : "Neuer Profilname"; horizontal-stretch: 1;}
+                        Action {label: root.english ? "Save" : "Speichern"; width: 94px; clicked => {root.profile-command(1,0,root.profile-name);}}
+                    }
+                    Label {text: root.english ? "Sample profiles are built in. Duplicate names are not overwritten." : "Beispielprofile sind integriert. Gleiche Namen werden nicht überschrieben."; color: Xar.muted; wrap: word-wrap; vertical-stretch: 1;}
+                }
+                if root.settings-tab == 2: VerticalLayout {
+                    spacing: 8px; vertical-stretch: 1;
+                    Label {text: root.english ? "Fully portable · data/settings.json" : "Vollständig portabel · data/settings.json"; height: 28px;}
+                    Label {text: root.english ? "No AppData fallback. Update integration pending." : "Kein AppData-Ausweichpfad. Updater-Anbindung ausstehend."; color: Xar.muted; wrap: word-wrap;}
+                    if !root.reset-confirm: Action {label: root.english ? "Reset preferences" : "Einstellungen zurücksetzen"; width: 220px; clicked => {root.reset-confirm = true;}}
+                    if root.reset-confirm: Label {text: root.english ? "Reset preferences and saved profiles? History and recovery are preserved." : "Einstellungen und gespeicherte Profile zurücksetzen? Verlauf und Wiederherstellung bleiben erhalten."; wrap: word-wrap; vertical-stretch: 1;}
+                    if root.reset-confirm: HorizontalLayout {
+                        Action {label: root.english ? "Cancel" : "Abbrechen"; width: 94px; clicked => {root.reset-confirm = false;}}
+                        Action {label: root.english ? "Confirm reset" : "Reset bestätigen"; width: 156px; clicked => {root.reset-settings();root.reset-confirm = false;}}
+                    }
+                    Rectangle {vertical-stretch: 1;}
+                }
+                Label {text: root.settings-message; color: Xar.muted; height: 38px; wrap: word-wrap;}
+                HorizontalLayout { Rectangle {horizontal-stretch: 1;} Action {label: root.english ? "Close" : "Schließen"; width: 90px; clicked => {root.settings-open = false;root.reset-confirm = false;}} }
+            }
+        }
+    }
+    if root.history-open: Rectangle {
+        width: parent.width; height: parent.height; background: #00000088;
+        TouchArea {}
+        Rectangle {
+            width: min(640px,parent.width-40px); height: min(420px,parent.height-40px); background: Xar.panel; border-color: Xar.border; border-width: 1px; border-radius: 6px;
+            TouchArea {}
+            VerticalLayout {
+                padding: 18px; spacing: 10px;
+                Label {text: root.english ? "History & recovery" : "Verlauf & Wiederherstellung"; color: Xar.title; font-size: 19px; height: 28px;}
+                if root.history-rows.length == 0: Label {text: root.english ? "No records" : "Keine Aufträge"; color: Xar.muted; height: 32px;}
+                ListView {
+                    vertical-stretch: 1; horizontal-scrollbar-policy: always-off; viewport-width: self.visible-width;
+                    for item[index] in root.history-rows: Action {label: item; horizontal-stretch: 1; clicked => {root.select-history(index);}}
+                }
+                Label {text: root.history-detail; wrap: word-wrap; color: Xar.muted; height: 80px;}
+                HorizontalLayout {Rectangle {horizontal-stretch: 1;} Action {label: root.english ? "Close" : "Schließen"; width: 90px; clicked => {root.history-open = false;}}}
             }
         }
     }

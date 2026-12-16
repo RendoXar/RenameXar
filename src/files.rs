@@ -378,7 +378,7 @@ pub fn natural_cmp(a: &str, b: &str) -> Ordering {
 
 /// ISO calendar date in UTC. No timezone dependency or locale-dependent names.
 /// Metadata before the Unix epoch is handled with floor division.
-fn date_utc(time: SystemTime) -> String {
+pub fn date_utc(time: SystemTime) -> String {
     let seconds = match time.duration_since(UNIX_EPOCH) {
         Ok(d) => i128::from(d.as_secs()),
         Err(e) => -i128::from(e.duration().as_secs()) - if e.duration().subsec_nanos() != 0 { 1 } else { 0 },
