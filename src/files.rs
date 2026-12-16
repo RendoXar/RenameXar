@@ -366,38 +366,29 @@ impl Job {
     }
 
     pub fn sort(&mut self, field: SortBy, descending: bool) {
+        // Compute normalized keys once per entry, not twice per comparison.
+        let keys: HashMap<_, _> = self.files.iter().map(|file| {
+            let name = file.path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            let folded = name.to_lowercase();
+            let extension = if field == SortBy::Extension {
+                file.path.extension().unwrap_or_default().to_string_lossy().to_lowercase()
+            } else { String::new() };
+            (file.id, (name, folded, extension))
+        }).collect();
         self.files.sort_by(|a, b| {
+            let ak = &keys[&a.id];
+            let bk = &keys[&b.id];
             let order = match field {
                 SortBy::Name => Ordering::Equal,
-                SortBy::Extension => a
-                    .path
-                    .extension()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .to_lowercase()
-                    .cmp(
-                        &b.path
-                            .extension()
-                            .unwrap_or_default()
-                            .to_string_lossy()
-                            .to_lowercase(),
-                    ),
+                SortBy::Extension => ak.2.cmp(&bk.2),
                 SortBy::Size => a.length.cmp(&b.length),
                 SortBy::Created => a.created.cmp(&b.created),
                 SortBy::Modified => a.modified.cmp(&b.modified),
             }
-            .then_with(|| {
-                natural_cmp(
-                    &a.path.file_name().unwrap_or_default().to_string_lossy(),
-                    &b.path.file_name().unwrap_or_default().to_string_lossy(),
-                )
-                .then_with(|| a.path.cmp(&b.path))
-            });
-            if descending {
-                order.reverse()
-            } else {
-                order
-            }
+            .then_with(|| natural_folded_cmp(&ak.1, &bk.1))
+            .then_with(|| ak.0.cmp(&bk.0))
+            .then_with(|| a.path.cmp(&b.path));
+            if descending { order.reverse() } else { order }
         });
     }
 
@@ -512,10 +503,12 @@ fn visible(path: &Path, filter: Option<&str>) -> bool {
 /// Compare runs of ASCII digits by significant length then value, avoiding
 /// integer parsing/overflow. Leading-zero ties and case ties are deterministic.
 pub fn natural_cmp(a: &str, b: &str) -> Ordering {
-    let a_fold = a.to_lowercase();
-    let b_fold = b.to_lowercase();
-    let a_bytes = a_fold.as_bytes();
-    let b_bytes = b_fold.as_bytes();
+    natural_folded_cmp(&a.to_lowercase(), &b.to_lowercase()).then_with(|| a.cmp(b))
+}
+
+fn natural_folded_cmp(a: &str, b: &str) -> Ordering {
+    let a_bytes = a.as_bytes();
+    let b_bytes = b.as_bytes();
     let (mut i, mut j) = (0, 0);
     while i < a_bytes.len() && j < b_bytes.len() {
         if a_bytes[i].is_ascii_digit() && b_bytes[j].is_ascii_digit() {
@@ -550,9 +543,7 @@ pub fn natural_cmp(a: &str, b: &str) -> Ordering {
             j += 1;
         }
     }
-    (a_bytes.len() - i)
-        .cmp(&(b_bytes.len() - j))
-        .then_with(|| a.cmp(b))
+    (a_bytes.len() - i).cmp(&(b_bytes.len() - j))
 }
 
 #[cfg(windows)]

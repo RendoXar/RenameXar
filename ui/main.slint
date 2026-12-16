@@ -23,6 +23,7 @@ component Label inherits Text {
 }
 component Action inherits Rectangle {
     in property <string> label;
+    in property <string> accessibility-name: root.label;
     in property <bool> enabled: true;
     in property <bool> primary: false;
     in property <bool> flat: false;
@@ -38,7 +39,7 @@ component Action inherits Rectangle {
     border-color: root.primary && root.enabled ? #64ebfa : (root.enabled && (touch.has-hover || keys.has-focus) ? Xar.cyan : Xar.border);
     background: root.primary && root.enabled ? (touch.has-hover ? #64ebfa : Xar.cyan) : (root.navigation-tab ? transparent : (touch.has-hover && root.enabled ? #233039 : (root.path-field ? Xar.field : (root.flat ? transparent : #1d242a))));
     accessible-role: button;
-    accessible-label: root.label;
+    accessible-label: root.accessibility-name;
     accessible-enabled: root.enabled;
     accessible-action-default => { if root.enabled {root.clicked();} }
     forward-focus: keys;
@@ -71,6 +72,7 @@ component Action inherits Rectangle {
 // Paths are read-only; both surfaces invoke the same existing native picker.
 component XarCheckBox inherits Rectangle {
     in property <string> text;
+    in property <string> accessibility-name: root.text;
     in property <bool> enabled: true;
     in-out property <bool> checked;
     callback toggled;
@@ -79,7 +81,7 @@ component XarCheckBox inherits Rectangle {
     accessible-role: checkbox;
     accessible-checkable: true;
     accessible-enabled: root.enabled;
-    accessible-label: root.text;
+    accessible-label: root.accessibility-name;
     accessible-checked <=> root.checked;
     accessible-action-default => { if root.enabled {root.checked = !root.checked; root.toggled();} }
     forward-focus: keys;
@@ -144,6 +146,8 @@ export component MainWindow inherits Window {
     in property <string> rule-error: "";
     in property <string> summary: "";
     in property <string> status: "";
+    in-out property <string> import-details: "";
+    in-out property <bool> import-details-open: false;
     in property <string> check-message: "";
     in property <[ReviewRow]> review-rows;
     in-out property <string> review-detail: "";
@@ -169,7 +173,7 @@ export component MainWindow inherits Window {
     in property <float> progress-value: 0;
     in-out property <bool> result-open: false;
     in property <string> result-message: "";
-    property <bool> editable: !root.busy && !root.check-open && !root.settings-open && !root.history-open && !root.result-open;
+    property <bool> editable: !root.busy && !root.check-open && !root.settings-open && !root.history-open && !root.result-open && !root.import-details-open;
 
     callback window-command(int);
     callback pick(bool);
@@ -195,6 +199,7 @@ export component MainWindow inherits Window {
     callback history-limit-changed(int);
     callback profile-command(int,int,string);
     callback open-history();
+    callback history-finished();
     callback select-history(int);
     callback reset-settings();
     callback ui-ready();
@@ -231,10 +236,11 @@ export component MainWindow inherits Window {
                 Label { text: root.product-version + " · " + (root.english ? "Development" : "Entwicklung"); color: Xar.muted; font-size: 11px; }
                 TouchArea { pointer-event(event) => { if event.kind == PointerEventKind.down && event.button == PointerEventButton.left { root.window-command(3); } } }
             }
-            for label[index] in ["−", "□", "×"]: Rectangle {
-                width: 32px; height: 25px; background: hit.has-hover ? #233039 : transparent;
-                Label { text: label; horizontal-alignment: center; }
-                hit := TouchArea { clicked => { root.window-command(index); } }
+            for label[index] in ["−", "□", "×"]: Action {
+                width: 32px; height: 25px; flat: true;
+                label: label;
+                accessibility-name: index == 0 ? (root.english ? "Minimize" : "Minimieren") : (index == 1 ? (root.english ? "Maximize or restore" : "Maximieren oder wiederherstellen") : (root.english ? "Close" : "Schließen"));
+                clicked => { root.window-command(index); }
             }
         }
         HorizontalLayout {
@@ -284,13 +290,27 @@ export component MainWindow inherits Window {
                         background: row.id == root.active-file ? #14343e : (Math.mod(index, 2) == 0 ? Xar.field : #13181d);
                         HorizontalLayout {
                             padding-left: 8px; padding-right: 8px; spacing: 8px;
-                            XarCheckBox { width: 64px; checked: row.selected; enabled: root.editable && !root.preview-pending; toggled => { root.select-file(row.id,self.checked); } }
+                            XarCheckBox { width: 64px; accessibility-name: row.original; checked: row.selected; enabled: root.editable && !root.preview-pending; toggled => { root.select-file(row.id,self.checked); } }
                             Rectangle {
                                 horizontal-stretch: 1;
                                 Label { x: 0px; width: parent.width / 2 - 5px; text: row.original; color: row.selected ? Xar.text : Xar.muted; overflow: elide; }
                                 Rectangle { x: parent.width / 2; width: 1px; height: parent.height; background: Xar.border; }
                                 Label { x: parent.width / 2 + 8px; width: parent.width / 2 - 8px; text: row.proposed; overflow: elide; color: row.invalid ? Xar.error : (row.changed ? Xar.cyan : Xar.muted); }
-                                TouchArea { enabled: root.editable && !root.preview-pending; clicked => { root.activate-file(row.id); } }
+                                accessible-role: button;
+                                accessible-label: row.original + " → " + row.proposed;
+                                accessible-enabled: root.editable && !root.preview-pending;
+                                accessible-action-default => { if root.editable && !root.preview-pending {root.activate-file(row.id);} }
+                                forward-focus: row-keys;
+                                if row-keys.has-focus: Rectangle { border-width: 1px; border-color: Xar.cyan; background: transparent; }
+                                TouchArea { enabled: root.editable && !root.preview-pending; clicked => { row-keys.focus(); root.activate-file(row.id); } }
+                                row-keys := FocusScope {
+                                    x: 0px; y: 0px; width: 0px; height: 0px;
+                                    enabled: root.editable && !root.preview-pending;
+                                    key-pressed(event) => {
+                                        if event.text == "\n" || event.text == " " {root.activate-file(row.id);return accept;}
+                                        return reject;
+                                    }
+                                }
                             }
                         }
                     }
@@ -348,7 +368,29 @@ export component MainWindow inherits Window {
             Action {label: root.english ? "Settings" : "Einstellungen"; flat: true; width: 94px; enabled: root.editable; clicked => {root.settings-open = true;} }
             Action {label: root.english ? "History" : "Verlauf"; flat: true; width: 64px; enabled: root.editable; clicked => {root.open-history();} }
             Label {text: root.status; color: Xar.muted; font-size: 11px; horizontal-stretch: 1; overflow: elide;}
+            if root.import-details != "": Action {label: "Details"; width: 64px; flat: true; enabled: root.editable; clicked => {root.import-details-open = true;} }
             Action {label: root.english ? "Check job" : "Auftrag prüfen"; width: 144px; primary: true; enabled: root.editable && root.has-check && !root.preview-pending; clicked => {root.check-job();} }
+        }
+    }
+    if root.import-details-open: Rectangle {
+        width: parent.width; height: parent.height; background: #00000088;
+        TouchArea {}
+        Rectangle {
+            width: min(680px, parent.width - 40px); height: min(400px, parent.height - 40px);
+            background: Xar.panel; border-color: Xar.border; border-width: 1px; border-radius: 6px;
+            VerticalLayout {
+                padding: 18px; spacing: 10px;
+                Label {text: root.english ? "Import details" : "Importdetails"; font-size: 19px; font-weight: 700; color: Xar.title;}
+                ScrollView {
+                    vertical-stretch: 1; horizontal-scrollbar-policy: always-off; viewport-width: self.visible-width;
+                    Label {text: root.import-details; width: parent.width; height: self.preferred-height; wrap: word-wrap; vertical-alignment: top;}
+                }
+                HorizontalLayout {
+                    Rectangle {horizontal-stretch: 1;}
+                    Action {label: root.english ? "Dismiss details" : "Details verwerfen"; width: 150px; clicked => {root.import-details = "";root.import-details-open = false;}}
+                    Action {label: root.english ? "Close" : "Schließen"; width: 136px; primary: true; clicked => {root.import-details-open = false;}}
+                }
+            }
         }
     }
     if root.settings-open: Rectangle {
@@ -452,12 +494,15 @@ export component MainWindow inherits Window {
             VerticalLayout {
                 padding: 18px; spacing: 10px;
                 Label {text: root.english ? "History & recovery" : "Verlauf & Wiederherstellung"; color: Xar.title; font-size: 19px; height: 28px;}
-                if root.history-rows.length == 0: Label {text: root.english ? "No records" : "Keine Aufträge"; color: Xar.muted; height: 32px;}
+                if !root.busy && root.history-rows.length == 0: Label {text: root.english ? "No records" : "Keine Aufträge"; color: Xar.muted; height: 32px;}
                 ListView {
                     vertical-stretch: 1; horizontal-scrollbar-policy: always-off; viewport-width: self.visible-width;
                     for item[index] in root.history-rows: Action {label: item; selected: index == root.history-index; horizontal-stretch: 1; enabled: !root.busy && !root.check-open; clicked => {root.select-history(index);}}
                 }
-                Label {text: root.history-detail; wrap: word-wrap; color: Xar.muted; height: 80px;}
+                ScrollView {
+                    height: 80px; horizontal-scrollbar-policy: always-off; viewport-width: self.visible-width;
+                    Label {text: root.history-detail; width: parent.width; height: self.preferred-height; vertical-alignment: top; wrap: word-wrap; color: Xar.muted;}
+                }
                 HorizontalLayout {Rectangle {horizontal-stretch: 1;} Action {label: root.english ? "Close" : "Schließen"; width: 90px; enabled: !root.busy; clicked => {root.history-open = false;}} Action {label: root.english ? "Review recovery" : "Wiederherstellung prüfen"; width: 190px; primary: true; enabled: root.history-action && !root.busy; clicked => {root.review-history(root.history-index);}}}
             }
         }
@@ -530,7 +575,7 @@ export component MainWindow inherits Window {
                 HorizontalLayout {
                     Rectangle {horizontal-stretch: 1;}
                     Action {label: root.english ? "History" : "Verlauf"; width: 96px; clicked => {root.close-result(true);}}
-                    Action {label: root.english ? "Close" : "Schließen"; width: 96px; primary: true; clicked => {root.close-result(false);}}
+                    Action {label: root.english ? "Close" : "Schließen"; width: 136px; primary: true; clicked => {root.close-result(false);}}
                 }
             }
         }

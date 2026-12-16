@@ -103,6 +103,14 @@ struct HistoryChoice {
     actionable: bool,
 }
 
+struct HistorySnapshot {
+    rows: Vec<SharedString>,
+    details: Vec<String>,
+    choices: Vec<HistoryChoice>,
+    errors: Vec<String>,
+    recovery_blocked: bool,
+}
+
 #[derive(Default)]
 enum UpdateState {
     #[default]
@@ -125,6 +133,7 @@ pub struct Controller {
     update: UpdateState,
     update_rx: Option<mpsc::Receiver<UpdateState>>,
     update_started: bool,
+    history_worker: Option<mpsc::Receiver<Result<HistorySnapshot, String>>>,
     history_details: Vec<String>,
     history_choices: Vec<HistoryChoice>,
     recovery_blocked: bool,
@@ -176,6 +185,7 @@ impl Controller {
             update: UpdateState::Idle,
             update_rx: None,
             update_started: false,
+            history_worker: None,
             history_details: Vec::new(),
             history_choices: Vec::new(),
             recovery_blocked: false,
@@ -233,6 +243,7 @@ impl Controller {
             command, index, name
         ));
         bind!(on_open_history, || open_history());
+        bind!(on_history_finished, || history_finished());
         bind!(on_select_history, |index| select_history(index));
         bind!(on_reset_settings, || reset_settings());
         bind!(on_ui_ready, || ui_ready());
@@ -273,7 +284,7 @@ impl Controller {
         if self.pending.is_some() || self.checking.is_some() || self.running.is_some() {
             return false;
         }
-        self.importing.is_none() && self.update_rx.is_none()
+        self.importing.is_none() && self.update_rx.is_none() && self.history_worker.is_none()
     }
     fn english(&self) -> bool {
         self.ui.upgrade().is_some_and(|ui| ui.get_english())
@@ -285,6 +296,7 @@ impl Controller {
                 && !ui.get_check_open()
                 && !ui.get_history_open()
                 && !ui.get_result_open()
+                && !ui.get_import_details_open()
         })
     }
     fn status(&self, value: impl Into<SharedString>) {
@@ -591,6 +603,19 @@ impl Controller {
             Ok(Ok((delta, report))) => {
                 let report = self.job.merge_import(delta, report);
                 let en = self.english();
+                if !report.issues.is_empty() {
+                    let mut details = ui.get_import_details().to_string();
+                    for issue in &report.issues {
+                        use std::fmt::Write as _;
+                        // Bound temporary diagnostic memory; preserve counts.
+                        if details.len() >= 256 * 1024 {
+                            if !details.ends_with("\n…\n") { details.push_str("\n…\n"); }
+                            break;
+                        }
+                        let _ = writeln!(details, "{}: {}", issue.path.display(), issue.message);
+                    }
+                    ui.set_import_details(details.into());
+                }
                 self.status(format!(
                     "{} {} · {} {} · {} {}",
                     report.added,
@@ -611,7 +636,7 @@ impl Controller {
         }
     }
     fn select_file(&mut self, id: SharedString, selected: bool) {
-        if !self.editable() {
+        if !self.editable() || self.ui.upgrade().is_none_or(|ui| ui.get_preview_pending()) {
             return;
         }
         if let Ok(id) = id.parse() {
@@ -620,7 +645,7 @@ impl Controller {
         }
     }
     fn activate_file(&mut self, id: SharedString) {
-        if !self.editable() {
+        if !self.editable() || self.ui.upgrade().is_none_or(|ui| ui.get_preview_pending()) {
             return;
         }
         let id = id.parse::<u64>().ok();
@@ -1137,25 +1162,18 @@ impl Controller {
             ui.set_recovery_blocked(self.recovery_blocked);
         }
     }
-    fn open_history(&mut self) {
-        if !self.editable() {
-            return;
-        }
-        self.scan_recovery();
-        let Some(ui) = self.ui.upgrade() else {
-            return;
-        };
-        let en = self.english();
-        self.history_details.clear();
-        self.history_choices.clear();
-        ui.set_history_index(-1);
-        ui.set_history_action(false);
+    fn read_history(en: bool) -> HistorySnapshot {
         let mut rows: Vec<SharedString> = Vec::new();
-        let mut errors: Vec<String> = Vec::new();
+        let mut details = Vec::new();
+        let mut choices = Vec::new();
+        let mut errors = Vec::new();
+        // Fail closed until the recovery directory is successfully scanned.
+        let mut recovery_blocked = cfg!(windows);
         #[cfg(windows)]
         {
             match renamexar::executor::recovery_pending() {
                 Ok(names) => {
+                    recovery_blocked = !names.is_empty();
                     let single = names.len() == 1;
                     for name in names {
                         rows.push(
@@ -1172,8 +1190,8 @@ impl Controller {
                             Ok(false) => t(en, "Weitere offene Journale verhindern die Wiederherstellung.", "Other unresolved journals prevent recovery.").to_owned(),
                             Err(error) => error.to_string(),
                         };
-                        self.history_details.push(format!("{name}\n{explanation}"));
-                        self.history_choices.push(HistoryChoice {
+                        details.push(format!("{name}\n{explanation}"));
+                        choices.push(HistoryChoice {
                             name,
                             from_history: false,
                             actionable,
@@ -1211,23 +1229,23 @@ impl Controller {
                             )
                             .into(),
                         );
-                        self.history_details.push(format!(
+                        details.push(format!(
                             "{}\n{} / {} {} · {state}",
                             entry.name,
                             entry.operations,
                             entry.planned_operations,
                             t(en, "ausgeführte/geplante Operationen", "executed/planned operations")
                         ));
-                        self.history_choices.push(HistoryChoice {
+                        choices.push(HistoryChoice {
                             name: entry.name,
                             from_history: true,
-                            actionable: entry.verified && !entry.restored && !self.recovery_blocked,
+                            actionable: entry.verified && !entry.restored && !recovery_blocked,
                         });
                     }
                     for issue in issues {
                         rows.push(format!("{} · {}", t(en, "Gesperrt", "Blocked"), issue.path.display()).into());
-                        self.history_details.push(format!("{}\n{}", issue.path.display(), issue.reason));
-                        self.history_choices.push(HistoryChoice {
+                        details.push(format!("{}\n{}", issue.path.display(), issue.reason));
+                        choices.push(HistoryChoice {
                             name: String::new(),
                             from_history: true,
                             actionable: false,
@@ -1237,14 +1255,65 @@ impl Controller {
                 Err(e) => errors.push(e.to_string()),
             }
         }
-        ui.set_history_rows(model(rows));
-        ui.set_history_detail(if errors.is_empty() {
-            t(en, "Auftrag auswählen", "Select a job").into()
-        } else {
-            errors.join("\n").into()
-        });
-        ui.set_history_open(true);
+        HistorySnapshot { rows, details, choices, errors, recovery_blocked }
     }
+
+    fn open_history(&mut self) {
+        if !self.editable() || self.history_worker.is_some() {
+            return;
+        }
+        let Some(ui) = self.ui.upgrade() else { return; };
+        let en = self.english();
+        match spawn_worker("renamexar-history", self.ui.clone(), |ui| ui.invoke_history_finished(), move || {
+            Ok(Self::read_history(en))
+        }) {
+            Ok(rx) => {
+                self.history_worker = Some(rx);
+                ui.set_busy(true);
+                self.history_details.clear();
+                self.history_choices.clear();
+                ui.set_history_index(-1);
+                ui.set_history_action(false);
+                ui.set_history_rows(model(Vec::<SharedString>::new()));
+                ui.set_history_detail(t(en, "Verlauf wird geladen…", "Loading history…").into());
+                ui.set_history_open(true);
+            }
+            Err(error) => self.status(error),
+        }
+    }
+
+    fn history_finished(&mut self) {
+        let Some(rx) = self.history_worker.take() else { return; };
+        let Some(ui) = self.ui.upgrade() else { return; };
+        ui.set_busy(false);
+        let en = self.english();
+        match rx.try_recv() {
+            Ok(Ok(snapshot)) => {
+                self.recovery_blocked = snapshot.recovery_blocked;
+                self.history_details = snapshot.details;
+                self.history_choices = snapshot.choices;
+                ui.set_history_rows(model(snapshot.rows));
+                ui.set_history_detail(if snapshot.errors.is_empty() {
+                    t(en, "Auftrag auswählen", "Select a job").into()
+                } else {
+                    snapshot.errors.join("\n").into()
+                });
+            }
+            result => {
+                self.recovery_blocked = true;
+                let error = match result {
+                    Ok(Err(error)) => error,
+                    Err(error) => error.to_string(),
+                    Ok(Ok(_)) => unreachable!(),
+                };
+                ui.set_history_detail(error.into());
+            }
+        }
+        ui.set_recovery_blocked(self.recovery_blocked);
+        if self.recovery_blocked { ui.set_has_check(false); }
+        self.render_updates();
+    }
+    
     fn select_history(&mut self, index: i32) {
         if let Some(detail) = usize::try_from(index)
             .ok()
