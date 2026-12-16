@@ -1,1 +1,1 @@
-Integration correction after run 49910698949: reviewed controller formatting arguments, native picker lifetime, journal schema/read-back and recovery round trips. Locked dependencies unchanged.
+Combined audit verification: locked source, independent library/application tests, strict Clippy and Rustfmt. Read-only CI, no release.

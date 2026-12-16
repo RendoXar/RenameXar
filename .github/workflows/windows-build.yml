@@ -17,71 +17,26 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  lock:
-    if: github.ref == 'refs/heads/main'
-    runs-on: windows-latest
-    timeout-minutes: 15
-    permissions:
-      contents: write
-    outputs:
-      commit: ${{ steps.source.outputs.commit }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.sha }}
-      - name: Establish locked source
-        id: source
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $env:CARGO_TERM_COLOR = 'never'
-          rustup show active-toolchain
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          if (!(Test-Path Cargo.lock)) {
-            cargo generate-lockfile
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            # Initial bootstrap only. Normalize source formatting before
-            # testing the exact resulting commit. No dependency update later.
-            cargo fmt --all
-            if ($LASTEXITCODE -ne 0) {
-              Write-Warning 'Rustfmt reported a source error; retain the generated lockfile for diagnosis.'
-            }
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add -- Cargo.lock
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            git add -- src build.rs
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            git commit -m "build: establish Cargo.lock and initial Rust formatting"
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            # A normal non-force push rejects any intervening main change.
-            git push origin HEAD:refs/heads/main
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          }
-          cargo metadata --locked --format-version 1 --no-deps | Out-Null
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $commit = git rev-parse HEAD
-          "commit=$commit" >> $env:GITHUB_OUTPUT
-      - name: Upload generated lockfile
-        uses: actions/upload-artifact@v4
-        with:
-          name: RenameXar-Cargo-lock
-          path: Cargo.lock
-          if-no-files-found: error
-          retention-days: 7
-
   windows:
-    needs: lock
+    if: github.ref == 'refs/heads/main'
     runs-on: windows-latest
     timeout-minutes: 60
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}/target
       CARGO_TERM_COLOR: never
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          ref: ${{ needs.lock.outputs.commit }}
+          ref: ${{ github.sha }}
           persist-credentials: false
+      - name: Require committed lockfile
+        shell: pwsh
+        run: |
+          if (!(Test-Path Cargo.lock -PathType Leaf)) { throw "Cargo.lock must be committed with intentional dependency changes" }
+          git ls-files --error-unmatch Cargo.lock
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          rustup show active-toolchain
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Cargo cache context
         id: context
         shell: pwsh
@@ -122,21 +77,71 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $legacy = $graph | Select-String -Pattern '^(eframe|egui|egui_glow|egui-winit|glow|glutin(-winit)?|femtovg|i-slint-renderer-femtovg|i-slint-renderer-skia|wgpu(-core|-hal)?) v'
           if ($legacy) { $legacy; throw "Unexpected GPU or legacy UI dependency in active graph" }
+          if (!($graph | Select-String -Pattern '^i-slint-renderer-software v')) { throw "Software renderer not present in active graph" }
           $graph | Set-Content -Encoding utf8 cargo-graph.txt
       - name: Check formatting
         id: fmt
         continue-on-error: true
         run: cargo fmt --all -- --check
-      - name: Compile and test
-        id: tests
-        run: cargo test --locked --all-targets
+      - name: Prepare formatting patch for review
+        if: steps.fmt.outcome == 'failure'
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          # This is an isolated runner checkout, never a repository write.
+          cargo fmt --all
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git diff --binary --output=rustfmt.patch -- src build.rs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git restore --source=HEAD --worktree -- src build.rs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify source unchanged before compiling
+        shell: pwsh
+        run: |
+          git diff --exit-code HEAD -- src build.rs ui Cargo.toml Cargo.lock
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Upload formatting patch
+        if: steps.fmt.outcome == 'failure' && hashFiles('rustfmt.patch') != ''
+        continue-on-error: true
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: RenameXar-rustfmt-patch
+          path: rustfmt.patch
+          if-no-files-found: error
+          retention-days: 7
+      - name: Library tests
+        id: lib_tests
+        continue-on-error: true
+        run: cargo test --locked --lib
+      - name: Application tests
+        id: app_tests
+        continue-on-error: true
+        run: cargo test --locked --bin renamexar
       - name: Strict Clippy
         id: clippy
+        continue-on-error: true
         run: cargo clippy --locked --all-targets -- -D warnings
-      - name: Require formatting
-        if: steps.fmt.outcome != 'success'
+      - name: Require all verification results
         shell: pwsh
-        run: throw "Rustfmt check failed; candidate not accepted"
+        env:
+          FMT: ${{ steps.fmt.outcome }}
+          LIB_TESTS: ${{ steps.lib_tests.outcome }}
+          APP_TESTS: ${{ steps.app_tests.outcome }}
+          CLIPPY: ${{ steps.clippy.outcome }}
+        run: |
+          $results = [ordered]@{
+            Rustfmt = $env:FMT
+            LibraryTests = $env:LIB_TESTS
+            ApplicationTests = $env:APP_TESTS
+            Clippy = $env:CLIPPY
+          }
+          foreach ($check in $results.GetEnumerator()) {
+            Write-Host "$($check.Key): $($check.Value)"
+            "$($check.Key): $($check.Value)" >> $env:GITHUB_STEP_SUMMARY
+          }
+          if ($results.Values | Where-Object { $_ -ne 'success' }) {
+            throw "Verification failed; no portable candidate will be packaged"
+          }
       - name: Build Windows executable
         id: build
         run: cargo build --locked --release
@@ -146,6 +151,7 @@ jobs:
         run: |
           New-Item -ItemType Directory -Path dist
           Copy-Item (Join-Path $env:CARGO_TARGET_DIR 'release/renamexar.exe') dist/RenameXar.exe
+          if ((Get-Item dist/RenameXar.exe).Length -gt 64MB) { throw "Executable exceeds updater limit" }
           Copy-Item LICENSE,README.md,README.de.md,Cargo.lock dist/
           New-Item -ItemType Directory -Path dist/assets
           Copy-Item assets/readme-banner.svg dist/assets/
@@ -160,14 +166,14 @@ jobs:
           $exeHash = (Get-FileHash "release/$exe" -Algorithm SHA256).Hash.ToLowerInvariant()
           @("$zipHash  $zip", "$exeHash  $exe") | Set-Content -Encoding ascii release/SHA256SUMS.txt
       - name: Upload portable candidate
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: RenameXar-Windows-x64
           path: dist/
           if-no-files-found: error
           retention-days: 7
       - name: Upload verified distribution files
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: RenameXar-release-files
           path: release/
@@ -175,7 +181,7 @@ jobs:
           retention-days: 7
       - name: Record active dependency graph
         if: ${{ !cancelled() && steps.graph.outcome == 'success' }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: RenameXar-software-graph
           path: cargo-graph.txt
