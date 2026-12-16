@@ -1,1 +1,1 @@
-Integration retry: fix all six Slint subtraction expressions reported by run 49909336136. Preserve Cargo.lock and dependency cache.
+Integration correction after run 49910698949: reviewed controller formatting arguments, native picker lifetime, journal schema/read-back and recovery round trips. Locked dependencies unchanged.

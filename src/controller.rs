@@ -217,7 +217,7 @@ impl Controller {
 
     pub fn close_requested(&self) -> bool {
         #[cfg(windows)]
-        if self.checking.is_some() || self.running.is_some() {
+        if self.pending.is_some() || self.checking.is_some() || self.running.is_some() {
             return false;
         }
         self.importing.is_none() && self.update_rx.is_none()
@@ -1319,7 +1319,7 @@ impl Controller {
                         Checked::Rename(..)=>(format!("{} {}",files,t(en,"Dateien umbenennen","files — Rename")),
                             format!("{} {} · {} {}.\n{}",files,t(en,"Dateien","files"),steps,t(en,"Operationen","operations"),t(en,"Die angezeigten Zielnamen werden angewendet. Bestehende Dateien werden nicht überschrieben.","Apply the reviewed names. Existing files will not be overwritten."))),
                         Checked::Restore(_)=>(format!("{} {}",files,t(en,"Dateien wiederherstellen","files — Restore")),
-                            format!("{} {} · {} {}.\n{}",files,t(en,"Dateien","files"),steps,t(en,"Rückwärtsausführung: ursprüngliche Namen wiederherstellen. Kein Überschreiben.","Reverse the recorded operations to restore original names. No overwriting."))),
+                            format!("{} {} · {} {}.\n{}",files,t(en,"Dateien","files"),steps,t(en,"Operationen","operations"),t(en,"Rückwärtsausführung: ursprüngliche Namen wiederherstellen. Kein Überschreiben.","Reverse the recorded operations to restore original names. No overwriting."))),
                         Checked::Archive(_)=>(t(en,"Journal archivieren","Archive journal").to_owned(),t(en,"Der Auftrag ist bereits beendet. Nur das abgeschlossene Journal wird in den Verlauf verschoben.","The job is already terminal. Only its completed journal will be archived.").to_owned()),
                     };
                     ui.set_confirm_label(label.into());

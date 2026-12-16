@@ -4,7 +4,7 @@
 //! are deliberately separate from it.
 use serde::{Deserialize, Serialize};
 use std::fs::{File, OpenOptions};
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -162,6 +162,7 @@ fn encode(record: &Record) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
+const JOURNAL_SCHEMA: u32 = 3;
 const MAX_JOURNAL_BYTES: u64 = 128 * 1024 * 1024;
 
 pub struct Journal {
@@ -176,7 +177,7 @@ impl Journal {
     pub fn create(path: &Path, steps: Vec<PlannedStep>) -> io::Result<Self> {
         let state = State::new(steps)?;
         let bytes = encode(&Record::Plan {
-            schema: 3,
+            schema: JOURNAL_SCHEMA,
             steps: state.steps.clone(),
         })?;
         // Bound the entire record stream before touching user files.
@@ -186,9 +187,23 @@ impl Journal {
         if upper_bound > MAX_JOURNAL_BYTES {
             return Err(invalid("Recovery plan exceeds supported journal size"));
         }
-        let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
+        let mut options = OpenOptions::new();
+        options.read(true).write(true).create_new(true);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            options.share_mode(1);
+        }
+        let mut file = options.open(path)?;
         file.write_all(&bytes)?;
         file.sync_all()?;
+        // Never allow execution to begin with a journal that our own reader
+        // cannot reconstruct. A failed verification leaves the record intact.
+        file.seek(SeekFrom::Start(0))?;
+        if read_state(&mut file)? != state {
+            return Err(invalid("Recovery plan read-back verification failed"));
+        }
+        file.seek(SeekFrom::End(0))?;
         Ok(Self {
             file,
             state,
@@ -286,7 +301,10 @@ fn read_state(reader: impl Read) -> io::Result<State> {
         .lines()
         .map(|line| serde_json::from_str::<Record>(line).map_err(io::Error::other));
     let mut state = match records.next().transpose()? {
-        Some(Record::Plan { schema: 2, steps }) => State::new(steps)?,
+        Some(Record::Plan {
+            schema: JOURNAL_SCHEMA,
+            steps,
+        }) => State::new(steps)?,
         _ => return Err(invalid("Missing or unsupported recovery plan")),
     };
     for record in records {
@@ -343,6 +361,17 @@ mod tests {
         assert!(inspect(&path).unwrap().complete);
         drop(journal);
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn rejects_unknown_journal_schema() {
+        let (_, step) = fixture();
+        let bytes = encode(&Record::Plan {
+            schema: JOURNAL_SCHEMA + 1,
+            steps: vec![step],
+        })
+        .unwrap();
+        assert!(read_state(bytes.as_slice()).is_err());
     }
 
     #[test]
