@@ -4,12 +4,12 @@ use serde::{Deserialize, Serialize};
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::mem::{offset_of, size_of};
-use std::os::windows::{ffi::OsStrExt, fs::OpenOptionsExt, io::AsRawHandle};
+use std::os::windows::{ffi::{OsStrExt, OsStringExt}, fs::{MetadataExt, OpenOptionsExt}, io::AsRawHandle};
 use std::path::Path;
 use windows_sys::Win32::{
     Foundation::HANDLE,
     Storage::FileSystem::{
-        GetFileInformationByHandle, GetFileInformationByHandleEx, SetFileInformationByHandle,
+        GetFileInformationByHandle, GetFileInformationByHandleEx, GetFinalPathNameByHandleW, SetFileInformationByHandle,
         BY_HANDLE_FILE_INFORMATION, FILE_ID_INFO, FileIdInfo, FileRenameInfo,
         FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
         FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE,
@@ -24,6 +24,49 @@ pub struct Identity {
 
 fn handle(file: &File) -> HANDLE {
     file.as_raw_handle() as HANDLE
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Stamp {
+    pub id: Identity,
+    pub size: u64,
+    pub written: u64,
+    pub created: u64,
+}
+
+fn stamp(file: &File) -> io::Result<Stamp> {
+    let info = information(file)?;
+    Ok(Stamp {
+        id: identity(file)?,
+        size: (u64::from(info.nFileSizeHigh) << 32) | u64::from(info.nFileSizeLow),
+        written: (u64::from(info.ftLastWriteTime.dwHighDateTime) << 32)
+            | u64::from(info.ftLastWriteTime.dwLowDateTime),
+        created: (u64::from(info.ftCreationTime.dwHighDateTime) << 32)
+            | u64::from(info.ftCreationTime.dwLowDateTime),
+    })
+}
+
+fn actual_path(file: &File) -> io::Result<std::path::PathBuf> {
+    let mut buffer = vec![0u16; 512];
+    loop {
+        let n = unsafe { GetFinalPathNameByHandleW(handle(file), buffer.as_mut_ptr(), buffer.len() as u32, 0) } as usize;
+        if n == 0 { return Err(io::Error::last_os_error()); }
+        if n < buffer.len() {
+            buffer.truncate(n);
+            return Ok(std::path::PathBuf::from(std::ffi::OsString::from_wide(&buffer)));
+        }
+        if n > 32768 { return Err(invalid("Native path too long")); }
+        buffer.resize(n + 1, 0);
+    }
+}
+
+pub fn reject_reparse_ancestors(path: &Path) -> io::Result<()> {
+    for entry in path.ancestors().filter(|p| p.has_root()) {
+        if std::fs::symlink_metadata(entry)?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(invalid("Reparse path is not supported"));
+        }
+    }
+    Ok(())
 }
 
 fn invalid(message: &'static str) -> io::Error {
@@ -68,6 +111,7 @@ impl Directory {
         if !path.is_absolute() {
             return Err(invalid("Directory must be absolute"));
         }
+        reject_reparse_ancestors(path)?;
         let file = OpenOptions::new()
             .access_mode(FILE_READ_ATTRIBUTES | 0x20) // FILE_TRAVERSE
             .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
@@ -111,6 +155,14 @@ impl Directory {
         if id.volume != self.id.volume {
             return Err(invalid("Source volume differs from directory"));
         }
+        let actual = actual_path(&file)?;
+        if actual.file_name() != Some(std::ffi::OsStr::new(name)) {
+            return Err(invalid("Source spelling or alias changed"));
+        }
+        let parent = actual.parent().ok_or_else(|| invalid("Missing source parent"))?;
+        if Self::open(parent)?.id != self.id {
+            return Err(invalid("Source parent changed"));
+        }
         Ok(Source { file, id, for_rename, directory: self.id.clone() })
     }
 }
@@ -123,6 +175,20 @@ pub struct Source {
 }
 
 impl Source {
+    pub fn stamp(&self) -> io::Result<Stamp> { stamp(&self.file) }
+
+    pub fn verify_location(&self, directory: &Directory, name: &str) -> io::Result<()> {
+        let actual = actual_path(&self.file)?;
+        if actual.file_name() != Some(std::ffi::OsStr::new(name)) {
+            return Err(invalid("Unexpected actual filename"));
+        }
+        let parent = actual.parent().ok_or_else(|| invalid("Missing source parent"))?;
+        if Directory::open(parent)?.id != directory.id {
+            return Err(invalid("Unexpected actual parent"));
+        }
+        Ok(())
+    }
+
     pub fn identity(&self) -> &Identity {
         &self.id
     }

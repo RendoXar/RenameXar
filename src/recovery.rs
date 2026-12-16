@@ -84,6 +84,8 @@ fn encode(record: &Record) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
+const MAX_JOURNAL_BYTES: u64 = 128 * 1024 * 1024;
+
 pub struct Journal {
     file: File,
     state: State,
@@ -96,6 +98,11 @@ impl Journal {
     pub fn create(path: &Path, steps: Vec<PlannedStep>) -> io::Result<Self> {
         let state = State::new(steps)?;
         let bytes = encode(&Record::Plan { schema: 1, steps: state.steps.clone() })?;
+        // Bound the entire record stream before touching user files.
+        let upper_bound = (bytes.len() as u64).saturating_add((state.steps.len() as u64).saturating_mul(128)).saturating_add(128);
+        if upper_bound > MAX_JOURNAL_BYTES {
+            return Err(invalid("Recovery plan exceeds supported journal size"));
+        }
         let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
         file.write_all(&bytes)?;
         file.sync_all()?;
@@ -138,10 +145,9 @@ impl Journal {
 /// the actual directory entries and identity have been inspected.
 /// A corrupt or torn record is an error and must be retained for recovery.
 pub fn inspect(path: &Path) -> io::Result<State> {
-    const LIMIT: u64 = 128 * 1024 * 1024;
     let mut bytes = Vec::new();
-    File::open(path)?.take(LIMIT + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > LIMIT || !bytes.ends_with(b"\n") {
+    File::open(path)?.take(MAX_JOURNAL_BYTES + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_JOURNAL_BYTES || !bytes.ends_with(b"\n") {
         return Err(invalid("Oversized or incomplete recovery record"));
     }
     let text = std::str::from_utf8(&bytes).map_err(io::Error::other)?;
