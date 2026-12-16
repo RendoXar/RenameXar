@@ -1,1 +1,1 @@
-Integration retry: correct Slint modulo syntax after run 49901888880; preserve generated Cargo.lock and dependency cache.
+Integration retry: fix all six Slint subtraction expressions reported by run 49909336136. Preserve Cargo.lock and dependency cache.
