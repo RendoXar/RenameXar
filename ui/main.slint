@@ -1,0 +1,65 @@
+import { ListView } from "std-widgets.slint";
+export struct FileRow { original: string, proposed: string, selected: bool }
+export component MainWindow inherits Window {
+    title: "RenameXar";
+    background: #11171c;
+    preferred-width: 1120px;
+    preferred-height: 760px;
+    min-width: 800px;
+    min-height: 560px;
+    default-font-family: "Segoe UI";
+    default-font-size: 14px;
+    no-frame: true;
+    in property <[FileRow]> rows;
+    callback window-command(int);
+    VerticalLayout {
+        padding: 12px;
+        spacing: 9px;
+        HorizontalLayout {
+            height: 44px;
+            spacing: 8px;
+            Image { source: @image-url("xar-mark.svg"); width: 28px; height: 28px; }
+            Text { text: "Rename"; color: #f5f8fa; font-size: 22px; font-weight: 700; vertical-alignment: center; }
+            Text { text: "Xar"; color: #1ecfee; font-size: 22px; font-weight: 700; vertical-alignment: center; }
+            Rectangle {
+                horizontal-stretch: 1;
+                Text { text: "0.1.0 · Development"; color: #9aa8b2; font-size: 11px; vertical-alignment: center; }
+                TouchArea { pointer-event(event) => { if event.kind == PointerEventKind.down && event.button == PointerEventButton.left { root.window-command(3); } } }
+            }
+            for label[index] in ["−", "□", "×"]: Rectangle {
+                width: 32px; height: 25px; background: hit.has-hover ? #233039 : transparent;
+                Text { text: label; color: #e5eaed; horizontal-alignment: center; vertical-alignment: center; }
+                hit := TouchArea { clicked => { root.window-command(index); } }
+            }
+        }
+        Text { text: "Entwicklungsstand — Dateiausführung noch gesperrt"; color: #c5a36b; height: 32px; vertical-alignment: center; }
+        Rectangle {
+            vertical-stretch: 1;
+            background: #0a0f13; border-color: #313b43; border-width: 1px; border-radius: 6px;
+            VerticalLayout {
+                padding: 1px; spacing: 0px;
+                HorizontalLayout {
+                    height: 32px; padding: 8px;
+                    Text { text: "Originalname"; color: #e5eaed; font-weight: 700; horizontal-stretch: 1; }
+                    Rectangle { width: 1px; background: #313b43; }
+                    Text { text: "Neuer Dateiname"; color: #e5eaed; font-weight: 700; horizontal-stretch: 1; }
+                }
+                ListView {
+                    for row in root.rows: HorizontalLayout {
+                        height: 29px; padding: 8px;
+                        Text { text: row.original; color: #e5eaed; overflow: elide; horizontal-stretch: 1; }
+                        Text { text: row.proposed; color: #e5eaed; overflow: elide; horizontal-stretch: 1; }
+                    }
+                }
+            }
+        }
+        Text { text: "Bearbeitungsregeln"; color: #e5eaed; font-weight: 700; height: 32px; }
+        HorizontalLayout {
+            height: 32px;
+            Text { text: "/"; color: #1ecfee; font-weight: 700; vertical-alignment: center; }
+            Text { text: "by RendoXar"; color: #e5eaed; font-size: 12px; font-weight: 700; vertical-alignment: center; }
+            Rectangle { horizontal-stretch: 1; }
+            Text { text: "Ausführung gesperrt"; color: #9aa8b2; vertical-alignment: center; }
+        }
+    }
+}

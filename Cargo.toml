@@ -1,0 +1,18 @@
+[package]
+name = "renamexar"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-only"
+description = "Local safe batch renaming"
+repository = "https://github.com/RendoXar/RenameXar"
+
+[dependencies]
+slint = { version = "=1.17.1", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software", "unstable-winit-030"] }
+serde = { version = "1", features = ["derive"] }
+regex = "1"
+
+[build-dependencies]
+slint-build = "=1.17.1"
+
+[profile.release]
+strip = true
