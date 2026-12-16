@@ -104,7 +104,7 @@ struct HistoryChoice {
 }
 
 struct HistorySnapshot {
-    rows: Vec<SharedString>,
+    rows: Vec<String>,
     details: Vec<String>,
     choices: Vec<HistoryChoice>,
     errors: Vec<String>,
@@ -1163,7 +1163,7 @@ impl Controller {
         }
     }
     fn read_history(en: bool) -> HistorySnapshot {
-        let mut rows: Vec<SharedString> = Vec::new();
+        let mut rows: Vec<String> = Vec::new();
         let mut details = Vec::new();
         let mut choices = Vec::new();
         let mut errors = Vec::new();
@@ -1177,7 +1177,7 @@ impl Controller {
                     let single = names.len() == 1;
                     for name in names {
                         rows.push(
-                            format!("{} · {}", t(en, "Wiederherstellung", "Recovery"), name).into(),
+                            format!("{} · {}", t(en, "Wiederherstellung", "Recovery"), name),
                         );
                         let detail = renamexar::executor::recovery_detail(&name);
                         let actionable = match &detail {
@@ -1226,8 +1226,7 @@ impl Controller {
                                 "{date} · {} {} · {state}",
                                 entry.files,
                                 t(en, "Dateien", "files")
-                            )
-                            .into(),
+                            ),
                         );
                         details.push(format!(
                             "{}\n{} / {} {} · {state}",
@@ -1243,7 +1242,7 @@ impl Controller {
                         });
                     }
                     for issue in issues {
-                        rows.push(format!("{} · {}", t(en, "Gesperrt", "Blocked"), issue.path.display()).into());
+                        rows.push(format!("{} · {}", t(en, "Gesperrt", "Blocked"), issue.path.display()));
                         details.push(format!("{}\n{}", issue.path.display(), issue.reason));
                         choices.push(HistoryChoice {
                             name: String::new(),
@@ -1292,7 +1291,7 @@ impl Controller {
                 self.recovery_blocked = snapshot.recovery_blocked;
                 self.history_details = snapshot.details;
                 self.history_choices = snapshot.choices;
-                ui.set_history_rows(model(snapshot.rows));
+                ui.set_history_rows(model(snapshot.rows.into_iter().map(SharedString::from).collect()));
                 ui.set_history_detail(if snapshot.errors.is_empty() {
                     t(en, "Auftrag auswählen", "Select a job").into()
                 } else {

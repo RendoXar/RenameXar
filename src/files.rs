@@ -629,6 +629,37 @@ mod tests {
     }
 
     #[test]
+    fn sort_keys_preserve_natural_ties_and_metadata_order() {
+        let mut a = row(1, "folder/File10.jpg");
+        let mut b = row(2, "folder/File2.png");
+        let mut c = row(3, "other/File2.jpg");
+        a.length = 5;
+        b.length = 10;
+        c.length = 5;
+        let mut job = Job { files: vec![a, b, c], ..Job::default() };
+        job.sort(SortBy::Name, false);
+        assert_eq!(job.files().iter().map(FileEntry::id).collect::<Vec<_>>(), vec![3,2,1]);
+        job.sort(SortBy::Extension, false);
+        assert_eq!(job.files().iter().map(FileEntry::id).collect::<Vec<_>>(), vec![3,1,2]);
+        job.sort(SortBy::Size, true);
+        assert_eq!(job.files().iter().map(FileEntry::id).collect::<Vec<_>>(), vec![2,1,3]);
+        job.sort(SortBy::Created, false);
+        assert_eq!(job.files().iter().map(FileEntry::id).collect::<Vec<_>>(), vec![3,2,1]);
+    }
+
+    #[test]
+    fn snapshot_keeps_its_rule_revision_after_editor_changes() {
+        let mut job = Job { files: vec![row(1, "folder/a.jpg")], ..Job::default() };
+        job.set_rules(vec![Entry { enabled:true, rule: Rule::Prefix("old-".into()) }]);
+        let old = job.preview_snapshot();
+        job.set_rules(vec![Entry { enabled:true, rule: Rule::Prefix("new-".into()) }]);
+        assert_eq!(old.preview().rows[0].target.as_deref(), Ok("old-a.jpg"));
+        assert_eq!(job.preview().rows[0].target.as_deref(), Ok("new-a.jpg"));
+        job.set_override(1, Some("manual.jpg".into()));
+        assert_eq!(old.preview().rows[0].target.as_deref(), Ok("old-a.jpg"));
+    }
+
+    #[test]
     fn hidden_selection_keeps_numbering_and_filter_is_view_only() {
         let mut job = Job {
             files: vec![
@@ -710,8 +741,19 @@ mod tests {
         let report = job.import(&[root.clone(), root.join("a.txt")], false);
         assert_eq!(report.added, 1);
         assert_eq!(report.duplicates, 1);
-        let report = job.import(std::slice::from_ref(&root), true);
+        job.set_rules(vec![Entry { enabled: true, rule: Rule::Prefix("keep-".into()) }]);
+        let old_id = job.files()[0].id();
+        job.select(old_id, false);
+        let mut delta = Job::default();
+        let report = delta.import(std::slice::from_ref(&root), true);
+        assert_eq!(report.added, 2);
+        let report = job.merge_import(delta, report);
         assert_eq!(report.added, 1);
+        assert_eq!(report.duplicates, 1);
+        assert_eq!(job.files()[0].id(), old_id);
+        assert!(!job.files()[0].selected());
+        assert_ne!(job.files()[1].id(), old_id);
+        assert_eq!(job.preview().rows[1].target.as_deref(), Ok("keep-b.txt"));
         job.clear();
         assert!(root.join("a.txt").is_file());
         assert!(root.join("sub/b.txt").is_file());

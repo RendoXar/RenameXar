@@ -309,6 +309,8 @@ mod tests {
         if std::env::var_os("RENAMEXAR_TEST_NATIVE_DIALOG_JOB").is_some() {
             let mut gate = [0u8];
             if std::io::stdin().read_exact(&mut gate).is_ok() {
+                let marker = std::env::var_os("RENAMEXAR_TEST_DIALOG_MARKER").unwrap();
+                std::fs::write(marker, b"fixture-started").unwrap();
                 thread::sleep(std::time::Duration::from_secs(30));
             }
         }
@@ -318,6 +320,13 @@ mod tests {
     fn closing_job_terminates_only_its_child() {
         use std::time::{Duration, Instant};
         for _ in 0..5 {
+            let root = std::env::temp_dir().join(format!(
+                "renamexar-dialog-test-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+            ));
+            std::fs::create_dir(&root).unwrap();
+            let marker = root.join("started");
             let job = Job::new().unwrap();
             let mut child = Command::new(std::env::current_exe().unwrap())
                 .args([
@@ -326,6 +335,7 @@ mod tests {
                     "--nocapture",
                 ])
                 .env("RENAMEXAR_TEST_NATIVE_DIALOG_JOB", "1")
+                .env("RENAMEXAR_TEST_DIALOG_MARKER", &marker)
                 .stdin(Stdio::piped())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
@@ -341,6 +351,17 @@ mod tests {
             let mut gate = child.stdin.take().unwrap();
             gate.write_all(&[1]).unwrap();
             drop(gate);
+            // Prove the intended fixture actually started before testing job closure.
+            let started = Instant::now() + Duration::from_secs(10);
+            loop {
+                if std::fs::read(&marker).is_ok_and(|bytes| bytes == b"fixture-started") { break; }
+                if child.try_wait().unwrap().is_some() || Instant::now() >= started {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    panic!("Expected native-dialog fixture did not start");
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
             // The child has a 30s lifetime; job closure must stop it promptly.
             drop(job);
             let deadline = Instant::now() + Duration::from_secs(5);
@@ -355,6 +376,8 @@ mod tests {
                 }
                 thread::sleep(Duration::from_millis(20));
             }
+            std::fs::remove_file(marker).unwrap();
+            std::fs::remove_dir(root).unwrap();
         }
     }
 

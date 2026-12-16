@@ -236,9 +236,9 @@ export component MainWindow inherits Window {
                 Label { text: root.product-version + " · " + (root.english ? "Development" : "Entwicklung"); color: Xar.muted; font-size: 11px; }
                 TouchArea { pointer-event(event) => { if event.kind == PointerEventKind.down && event.button == PointerEventButton.left { root.window-command(3); } } }
             }
-            for label[index] in ["−", "□", "×"]: Action {
+            for glyph[index] in ["−", "□", "×"]: Action {
                 width: 32px; height: 25px; flat: true;
-                label: label;
+                label: glyph;
                 accessibility-name: index == 0 ? (root.english ? "Minimize" : "Minimieren") : (index == 1 ? (root.english ? "Maximize or restore" : "Maximieren oder wiederherstellen") : (root.english ? "Close" : "Schließen"));
                 clicked => { root.window-command(index); }
             }
