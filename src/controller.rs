@@ -37,6 +37,27 @@ enum PickPurpose {
 }
 type Imported = (Job, ImportReport);
 
+/// Always publish one terminal result, even if a worker panics. A failed
+/// thread start is returned immediately; no busy state may depend on it.
+fn spawn_worker<T: Send + 'static>(
+    name: &'static str,
+    weak: slint::Weak<MainWindow>,
+    finish: fn(MainWindow),
+    task: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<mpsc::Receiver<Result<T, String>>, String> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::Builder::new()
+        .name(name.into())
+        .spawn(move || {
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(task))
+                .unwrap_or_else(|_| Err(format!("{name}: worker stopped unexpectedly")));
+            let _ = tx.send(result);
+            let _ = weak.upgrade_in_event_loop(finish);
+        })
+        .map_err(|error| error.to_string())?;
+    Ok(rx)
+}
+
 #[cfg(windows)]
 enum Checked {
     Rename(renamexar::executor::Prepared, HashSet<u64>),
@@ -107,7 +128,7 @@ pub struct Controller {
     active_file: Option<u64>,
     active_rule: Option<usize>,
     draft_error: Option<String>,
-    importing: Option<mpsc::Receiver<Imported>>,
+    importing: Option<mpsc::Receiver<Result<Imported, String>>>,
     queued_drops: Vec<PathBuf>,
     #[cfg(windows)]
     pending: Option<PendingDialog>,
@@ -116,7 +137,7 @@ pub struct Controller {
     #[cfg(windows)]
     checked: Option<Checked>,
     #[cfg(windows)]
-    running: Option<(CancelFlag, mpsc::Receiver<Finished>)>,
+    running: Option<(CancelFlag, mpsc::Receiver<Result<Finished, String>>)>,
 }
 impl Controller {
     pub fn attach(ui: &MainWindow) -> Rc<RefCell<Self>> {
@@ -340,6 +361,11 @@ impl Controller {
                 .collect(),
         ));
         ui.set_active_rule(self.active_rule.map_or(-1, |i| i as i32));
+        self.refresh_active();
+    }
+
+    fn refresh_active(&mut self) {
+        let Some(ui) = self.ui.upgrade() else { return; };
         let active = self
             .active_file
             .and_then(|id| {
@@ -464,17 +490,20 @@ impl Controller {
             return;
         };
         let recursive = ui.get_recursive();
-        ui.set_busy(true);
-        self.status(t(self.english(), "Import läuft …", "Importing …"));
-        let (tx, rx) = mpsc::channel();
-        let mut job = std::mem::take(&mut self.job);
-        let weak = self.ui.clone();
-        self.importing = Some(rx);
-        std::thread::spawn(move || {
-            let report = job.import(&paths, recursive);
-            let _ = tx.send((job, report));
-            let _ = weak.upgrade_in_event_loop(|ui| ui.invoke_import_finished());
-        });
+        // A worker builds only an import delta. The existing job and
+        // rule chain stay in the controller even if the worker fails.
+        match spawn_worker("renamexar-import", self.ui.clone(), |ui| ui.invoke_import_finished(), move || {
+            let mut delta = Job::default();
+            let report = delta.import(&paths, recursive);
+            Ok((delta, report))
+        }) {
+            Ok(rx) => {
+                self.importing = Some(rx);
+                ui.set_busy(true);
+                self.status(t(self.english(), "Import läuft …", "Importing …"));
+            }
+            Err(error) => self.status(error),
+        }
     }
     fn import_finished(&mut self) {
         let Some(receiver) = self.importing.take() else {
@@ -485,8 +514,8 @@ impl Controller {
         };
         ui.set_busy(false);
         match receiver.try_recv() {
-            Ok((job, report)) => {
-                self.job = job;
+            Ok(Ok((delta, report))) => {
+                let report = self.job.merge_import(delta, report);
                 let en = self.english();
                 self.status(format!(
                     "{} {} · {} {} · {} {}",
@@ -498,6 +527,7 @@ impl Controller {
                     t(en, "Importfehler", "import issues")
                 ));
             }
+            Ok(Err(error)) => self.status(error),
             Err(e) => self.status(e.to_string()),
         }
         self.refresh();
@@ -527,7 +557,7 @@ impl Controller {
         if let Some(ui) = self.ui.upgrade() {
             ui.set_override_text(file.and_then(|f| f.target_override()).unwrap_or_default().into());
         }
-        self.refresh();
+        self.refresh_active();
     }
     fn file_command(&mut self, command: i32) {
         if !self.editable() {
@@ -901,7 +931,8 @@ impl Controller {
         ui.set_update_message(msg.into());
         ui.set_update_auto(self.prefs.check_updates);
         ui.set_update_allowed(
-            cfg!(windows) && !self.recovery_blocked && self.job.files().is_empty(),
+            cfg!(windows) && !self.recovery_blocked && self.job.files().is_empty()
+                && self.job.rules().is_empty() && self.draft_error.is_none(),
         );
     }
     fn automatic_update(&mut self, value: bool) {
@@ -990,6 +1021,8 @@ impl Controller {
             || ui.get_busy()
             || !ui.get_settings_open()
             || !self.job.files().is_empty()
+            || !self.job.rules().is_empty()
+            || self.draft_error.is_some()
             || self.update_rx.is_some()
         {
             return;
@@ -1180,7 +1213,9 @@ impl Controller {
             if i < self.job.rules().len() {
                 self.active_rule = Some(i);
                 self.load_editor();
-                self.refresh();
+                if let Some(ui) = self.ui.upgrade() {
+                    ui.set_active_rule(i as i32);
+                }
             }
         }
     }
@@ -1309,17 +1344,17 @@ impl Controller {
             let Some(ui) = self.ui.upgrade() else {
                 return;
             };
-            ui.set_busy(true);
-            let (tx, rx) = mpsc::channel();
-            self.checking = Some(rx);
-            let weak = self.ui.clone();
-            std::thread::spawn(move || {
-                let result = prepare(requests)
+            match spawn_worker("renamexar-check", self.ui.clone(), |ui| ui.invoke_check_finished(), move || {
+                prepare(requests)
                     .map(|p| Checked::Rename(p, ids))
-                    .map_err(|e| e.to_string());
-                let _ = tx.send(result);
-                let _ = weak.upgrade_in_event_loop(|ui| ui.invoke_check_finished());
-            });
+                    .map_err(|e| e.to_string())
+            }) {
+                Ok(rx) => {
+                    self.checking = Some(rx);
+                    ui.set_busy(true);
+                }
+                Err(error) => self.status(error),
+            }
         }
         #[cfg(not(windows))]
         self.status(t(
@@ -1347,22 +1382,21 @@ impl Controller {
             if !choice.actionable {
                 return;
             }
-            ui.set_busy(true);
-            let (tx, rx) = mpsc::channel();
-            self.checking = Some(rx);
-            let weak = self.ui.clone();
-            std::thread::spawn(move || {
+            match spawn_worker("renamexar-review", self.ui.clone(), |ui| ui.invoke_check_finished(), move || {
                 use renamexar::executor::{recovery_is_terminal, review_restore};
-                let result = (|| -> std::io::Result<Checked> {
+                (|| -> std::io::Result<Checked> {
                     if !choice.from_history && recovery_is_terminal(&choice.name)? {
                         return Ok(Checked::Archive(choice.name));
                     }
                     review_restore(&choice.name, choice.from_history).map(Checked::Restore)
-                })()
-                .map_err(|e| e.to_string());
-                let _ = tx.send(result);
-                let _ = weak.upgrade_in_event_loop(|ui| ui.invoke_check_finished());
-            });
+                })().map_err(|e| e.to_string())
+            }) {
+                Ok(rx) => {
+                    self.checking = Some(rx);
+                    ui.set_busy(true);
+                }
+                Err(error) => ui.set_history_detail(error.into()),
+            }
         }
         #[cfg(not(windows))]
         let _ = index;
@@ -1437,8 +1471,6 @@ impl Controller {
             };
             let flag = Arc::new(AtomicBool::new(false));
             let cancel = flag.clone();
-            let (tx, rx) = mpsc::channel();
-            self.running = Some((flag, rx));
             let weak = self.ui.clone();
             let limit = self.prefs.history_limit;
             ui.set_check_open(false);
@@ -1448,7 +1480,7 @@ impl Controller {
             ui.set_cancel_requested(false);
             ui.set_progress_text("0".into());
             ui.set_progress_value(0.0);
-            std::thread::spawn(move || {
+            let worker = spawn_worker("renamexar-execute", self.ui.clone(), |ui| ui.invoke_execution_finished(), move || {
                 let mut last = std::time::Instant::now();
                 let mut progress = |done: usize, total: usize| {
                     if done != total && last.elapsed() < std::time::Duration::from_millis(100) {
@@ -1489,14 +1521,24 @@ impl Controller {
                 } else {
                     None
                 };
-                let _ = tx.send(Finished {
+                Ok(Finished {
                     result: result.map_err(|e| e.to_string()),
                     renamed,
                     archival,
                     retention_warning,
-                });
-                let _ = weak.upgrade_in_event_loop(|ui| ui.invoke_execution_finished());
+                })
             });
+            match worker {
+                Ok(rx) => self.running = Some((flag, rx)),
+                Err(error) => {
+                    ui.set_busy(false);
+                    ui.set_executing(false);
+                    self.scan_recovery();
+                    self.refresh();
+                    ui.set_result_message(error.into());
+                    ui.set_result_open(true);
+                }
+            }
         }
     }
     fn cancel_execution(&mut self) {
@@ -1523,7 +1565,7 @@ impl Controller {
             ui.set_cancel_requested(false);
             let en = self.english();
             let message = match rx.try_recv() {
-                Ok(done) => {
+                Ok(Ok(done)) => {
                     let mut msg = match done.result {
                         Ok(Outcome::Completed { operations, .. }) => {
                             // Changed rows are no longer the imported originals.
@@ -1594,6 +1636,7 @@ impl Controller {
                     }
                     msg
                 }
+                Ok(Err(error)) => format!("{}: {error}", t(en, "Ergebnis unbekannt – Wiederherstellung prüfen", "Result unknown – review recovery")),
                 Err(error) => format!("{}: {error}", t(en, "Ergebnis unbekannt", "Result unknown")),
             };
             self.scan_recovery();

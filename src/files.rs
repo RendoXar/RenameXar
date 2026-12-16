@@ -112,6 +112,7 @@ pub struct Job {
     paths: HashSet<PathBuf>,
     next_id: u64,
     rules: Vec<Entry>,
+    compiled: std::cell::OnceCell<Result<Engine, String>>,
     numbering: Numbering,
     extension_filter: Option<String>,
 }
@@ -161,6 +162,7 @@ impl Job {
     }
     pub fn set_rules(&mut self, rules: Vec<Entry>) {
         self.rules = rules;
+        self.compiled.take();
     }
     pub fn set_numbering(&mut self, numbering: Numbering) {
         self.numbering = numbering;
@@ -193,6 +195,31 @@ impl Job {
                     message: e.to_string(),
                 });
             }
+        }
+        report
+    }
+
+    /// Merge a completed import delta into the existing canonical job.
+    /// Keep selections, rules and old IDs untouched.
+    pub fn merge_import(&mut self, delta: Job, mut report: ImportReport) -> ImportReport {
+        report.added = 0;
+        for mut file in delta.files {
+            if self.paths.contains(&file.path) {
+                report.duplicates += 1;
+                continue;
+            }
+            let Some(id) = self.next_id.checked_add(1) else {
+                report.issues.push(ImportIssue {
+                    path: file.path,
+                    message: "File ID exhausted".into(),
+                });
+                continue;
+            };
+            file.id = id;
+            self.next_id = id;
+            self.paths.insert(file.path.clone());
+            self.files.push(file);
+            report.added += 1;
         }
         report
     }
@@ -307,8 +334,8 @@ impl Job {
     }
 
     pub fn clear(&mut self) {
-        self.files.clear();
-        self.paths.clear();
+        self.files = Vec::new();
+        self.paths = HashSet::new();
         // Keep rule configuration, filter and monotonically increasing IDs.
     }
 
@@ -374,7 +401,8 @@ impl Job {
     /// based on selected order including hidden rows; filtering is view only.
     /// Unselected rows never participate in a rename or consume a number.
     pub fn preview(&self) -> Preview {
-        let engine = Engine::new(&self.rules);
+        let engine = self.compiled.get_or_init(|| Engine::new(&self.rules));
+        let (need_created, need_modified) = engine.as_ref().map_or((false, false), Engine::date_requirements);
         let mut out = Preview {
             rule_error: engine.as_ref().err().cloned(),
             ..Preview::default()
@@ -412,8 +440,8 @@ impl Job {
                     }
                 };
                 let folder = parent.file_name().and_then(|n| n.to_str()).unwrap_or("");
-                let created = file.created.map(date_utc).unwrap_or_default();
-                let modified = file.modified.map(date_utc).unwrap_or_default();
+                let created = if need_created { file.created.map(date_utc).unwrap_or_default() } else { String::new() };
+                let modified = if need_modified { file.modified.map(date_utc).unwrap_or_default() } else { String::new() };
                 // Preserve the actual path even when a leaf cannot be converted
                 // to Unicode; block it rather than rename a lossy substitute.
                 (|| {

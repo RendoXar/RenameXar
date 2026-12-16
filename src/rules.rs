@@ -140,6 +140,19 @@ impl Engine {
         Ok(Self(compiled))
     }
 
+    /// Avoid formatting dates for rules that never use the metadata.
+    pub fn date_requirements(&self) -> (bool, bool) {
+        let mut created = false;
+        let mut modified = false;
+        for rule in &self.0 {
+            if let Compiled::Plain(Rule::Template(template)) = rule {
+                created |= template.contains("<Erstellt>") || template.contains("<Created>");
+                modified |= template.contains("<Geaendert>") || template.contains("<Geändert>") || template.contains("<Modified>");
+            }
+        }
+        (created, modified)
+    }
+
     /// A manual full-name override must keep the original or explicitly
     /// configured protected suffix. Do not silently rewrite the user's input.
     pub fn validate_override(&self, original: &str, target: &str) -> Result<(), String> {

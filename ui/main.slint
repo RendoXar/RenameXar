@@ -409,7 +409,7 @@ export component MainWindow inherits Window {
                         Action {label: root.english ? "Install" : "Installieren"; width: 100px; enabled: !root.busy && root.update-phase == 5 && root.update-allowed; clicked => {root.install-confirm = true;}}
                         Action {label: root.english ? "Discard" : "Verwerfen"; width: 90px; enabled: root.update-phase == 5; clicked => {root.update-discard();}}
                     }
-                    if !root.update-allowed: Label {text: root.english ? "Clear the working list and resolve recovery before installing." : "Vor Installation Arbeitsliste leeren und Wiederherstellungen klären."; color: Xar.warning; wrap: word-wrap; height: 34px;}
+                    if !root.update-allowed: Label {text: root.english ? "Save needed profiles, remove the rule chain and file list, and resolve recovery before installing." : "Vor Installation benötigte Profile speichern, Regelkette und Arbeitsliste leeren sowie Wiederherstellung klären."; color: Xar.warning; wrap: word-wrap; height: 34px;}
                     if !root.reset-confirm: Action {label: root.english ? "Reset preferences" : "Einstellungen zurücksetzen"; width: 220px; clicked => {root.reset-confirm = true;}}
                     if root.reset-confirm: Label {text: root.english ? "Reset preferences and saved profiles? Damaged settings are backed up. History and recovery are preserved." : "Einstellungen und gespeicherte Profile zurücksetzen? Defekte Einstellungen werden gesichert. Verlauf und Wiederherstellung bleiben erhalten."; wrap: word-wrap; vertical-stretch: 1;}
                     if root.reset-confirm: HorizontalLayout {
