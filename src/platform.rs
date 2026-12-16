@@ -11,14 +11,15 @@ use std::os::windows::{
 };
 use std::path::Path;
 use windows_sys::Win32::{
-    Foundation::HANDLE,
+    Foundation::{FILETIME, HANDLE},
     Storage::FileSystem::{
         FileDispositionInfo, FileIdInfo, FileRenameInfo, GetFileInformationByHandle,
         GetFileInformationByHandleEx, GetFinalPathNameByHandleW, GetVolumeInformationByHandleW,
-        SetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_ADD_FILE,
+        SetFileInformationByHandle, SetFileTime, BY_HANDLE_FILE_INFORMATION, FILE_ADD_FILE,
         FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_DISPOSITION_INFO,
         FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ, FILE_ID_INFO,
         FILE_READ_ATTRIBUTES, FILE_RENAME_INFO, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE,
+        FILE_WRITE_ATTRIBUTES,
     },
 };
 
@@ -73,6 +74,19 @@ fn stamp(file: &File) -> io::Result<Stamp> {
         created: (u64::from(info.ftCreationTime.dwHighDateTime) << 32)
             | u64::from(info.ftCreationTime.dwLowDateTime),
     })
+}
+
+// Restore only the creation time on the same verified file handle. Passing
+// null for the other timestamps leaves them unchanged.
+fn set_creation_time(file: &File, created: u64) -> io::Result<()> {
+    let time = FILETIME {
+        dwLowDateTime: created as u32,
+        dwHighDateTime: (created >> 32) as u32,
+    };
+    if unsafe { SetFileTime(handle(file), &time, std::ptr::null(), std::ptr::null()) } == 0 {
+        return Err(native_error("SetFileTime(CreationTime)"));
+    }
+    Ok(())
 }
 
 fn actual_path(file: &File) -> io::Result<std::path::PathBuf> {
@@ -271,7 +285,11 @@ impl Directory {
             return Err(invalid("Directory identity changed"));
         }
         let access = FILE_READ_ATTRIBUTES
-            | if for_rename { 0x0001_0000 } else { 0 }
+            | if for_rename {
+                0x0001_0000 | FILE_WRITE_ATTRIBUTES
+            } else {
+                0
+            }
             | if metadata { FILE_GENERIC_READ } else { 0 };
         let file = OpenOptions::new()
             .access_mode(access)
@@ -444,6 +462,7 @@ impl Source {
         let (parent, _pins) = directory.pin_path()?;
         // Documented Win32 absolute-path form, still bound to the source
         // handle. No second attempt and no path-based overwrite fallback.
+        let before = self.stamp()?;
         let destination = parent.join(target);
         let mut wide: Vec<u16> = destination.as_os_str().encode_wide().collect();
         if wide.len() >= 32767 {
@@ -479,6 +498,31 @@ impl Source {
             }
         }
         self.verify_location(directory, target)?;
+        self.verify_identity_and_type(&before.id)?;
+        self.preserve_stamp(&before)
+    }
+
+    fn preserve_stamp(&self, before: &Stamp) -> io::Result<()> {
+        let after = self.stamp()?;
+        // NTFS name tunneling may inherit the creation time cached under
+        // a recently vacated target name. Never accept changes to identity,
+        // size or last-write time and never rewrite those fields.
+        if after.id != before.id || after.size != before.size || after.written != before.written {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("Unexpected metadata after native rename: {before:?} -> {after:?}"),
+            ));
+        }
+        if after.created != before.created {
+            set_creation_time(&self.file, before.created)?;
+            let restored = self.stamp()?;
+            if &restored != before {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("Creation time preservation failed: {before:?} -> {restored:?}"),
+                ));
+            }
+        }
         Ok(())
     }
 }
@@ -604,6 +648,54 @@ mod tests {
             assert_eq!(deletion.unwrap_err().raw_os_error(), Some(32));
         }
         clean(&path, "a.txt");
+    }
+
+    #[test]
+    fn native_reused_name_preserves_distinct_creation_times() {
+        let path = fixture();
+        let directory = Directory::open(&path).unwrap();
+        let a = directory.open_source("a.txt", true).unwrap();
+        let b = directory.open_source("occupied.txt", true).unwrap();
+        // Distinct creation times expose name tunneling without relying on
+        // scheduler timing or changing machine-wide filesystem settings.
+        set_creation_time(&a.file, 132_000_000_000_000_000).unwrap();
+        set_creation_time(&b.file, 133_000_000_000_000_000).unwrap();
+        drop(a);
+        drop(b);
+        let a = directory.open_source("a.txt", true).unwrap();
+        let b = directory.open_source("occupied.txt", true).unwrap();
+        let a_before = a.stamp().unwrap();
+        let b_before = b.stamp().unwrap();
+        assert_ne!(a_before.created, b_before.created);
+        b.rename_no_replace(&directory, b.identity(), "b.txt")
+            .unwrap();
+        drop(b);
+        a.rename_no_replace(&directory, a.identity(), "occupied.txt")
+            .unwrap();
+        drop(a);
+        assert_eq!(
+            directory
+                .open_source("occupied.txt", false)
+                .unwrap()
+                .stamp()
+                .unwrap(),
+            a_before
+        );
+        assert_eq!(
+            directory
+                .open_source("b.txt", false)
+                .unwrap()
+                .stamp()
+                .unwrap(),
+            b_before
+        );
+        assert_eq!(
+            std::fs::read(path.join("occupied.txt")).unwrap(),
+            b"original"
+        );
+        assert_eq!(std::fs::read(path.join("b.txt")).unwrap(), b"untouched");
+        drop(directory);
+        clean(&path, "b.txt");
     }
 
     #[test]

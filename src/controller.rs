@@ -1474,13 +1474,24 @@ impl Controller {
         let selected = self.active_rule.and_then(|i| self.job.rules().get(i));
         ui.set_rule_kind(selected.map_or(-1, |r| kind(&r.rule)));
         let hint = if let Some(i) = self.active_rule {
-            let later_template = self.job.rules().iter().skip(i + 1).any(|r| {
-                r.enabled && matches!(r.rule, Rule::Template(_))
-            });
+            let later_template = self
+                .job
+                .rules()
+                .iter()
+                .skip(i + 1)
+                .any(|r| r.enabled && matches!(r.rule, Rule::Template(_)));
             if later_template {
-                t(en, "Eine spätere Namensvorlage ersetzt den bisherigen Namen.", "A later template replaces the preceding name.")
+                t(
+                    en,
+                    "Eine spätere Namensvorlage ersetzt den bisherigen Namen.",
+                    "A later template replaces the preceding name.",
+                )
             } else if selected.is_some_and(|r| matches!(r.rule, Rule::Template(_))) {
-                t(en, "Vorlage ersetzt den Namen. Präfix/Suffix danach anwenden.", "Template replaces the name. Apply prefix/suffix afterwards.")
+                t(
+                    en,
+                    "Vorlage ersetzt den Namen. Präfix/Suffix danach anwenden.",
+                    "Template replaces the name. Apply prefix/suffix afterwards.",
+                )
             } else {
                 ""
             }

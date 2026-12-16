@@ -439,8 +439,12 @@ fn run(
             journal.intent(index)?;
             source.rename_no_replace(&dir, &file_identity(r), &r.target)?;
             source.verify_location(&dir, &r.target)?;
-            if source.stamp()? != step.stamp {
-                return Err(invalid("Unexpected file metadata after rename"));
+            let after = source.stamp()?;
+            if after != step.stamp {
+                return Err(invalid(format!(
+                    "Unexpected file metadata after rename: {:?} -> {after:?}",
+                    step.stamp
+                )));
             }
             journal.applied(index)?;
             Ok(())
@@ -1045,8 +1049,12 @@ fn restore_at(
             }
             source.rename_no_replace(&dir, &file_identity(&r), &r.source)?;
             source.verify_location(&dir, &r.source)?;
-            if source.stamp()? != recorded_stamp(&r) {
-                return Err(invalid("File changed during reverse operation"));
+            let after = source.stamp()?;
+            let expected = recorded_stamp(&r);
+            if after != expected {
+                return Err(invalid(format!(
+                    "File changed during reverse operation: {expected:?} -> {after:?}"
+                )));
             }
             j.undo_applied(index)
         })();

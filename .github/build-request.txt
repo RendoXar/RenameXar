@@ -1,1 +1,1 @@
-UI refinement: align header, compact labeled rule editor, stable settings footer, native Xar icon and affix order regression. Locked dependencies unchanged.
+UI verification follow-up: preserve original creation time on native name reuse, retain exact stamp checks and apply runner formatting. No dependency changes.
