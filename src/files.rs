@@ -12,6 +12,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 #[derive(Clone, Debug)]
 pub struct FileEntry {
     id: u64,
+    #[cfg(windows)]
+    captured: Option<crate::executor::Captured>,
     path: PathBuf,
     selected: bool,
     target_override: Option<String>,
@@ -23,6 +25,8 @@ pub struct FileEntry {
 impl FileEntry {
     pub fn id(&self) -> u64 { self.id }
     pub fn path(&self) -> &Path { &self.path }
+    #[cfg(windows)]
+    pub fn captured(&self) -> Option<&crate::executor::Captured> { self.captured.as_ref() }
     pub fn selected(&self) -> bool { self.selected }
     pub fn length(&self) -> u64 { self.length }
     pub fn created(&self) -> Option<SystemTime> { self.created }
@@ -193,11 +197,15 @@ impl Job {
             report.duplicates += 1;
             return Ok(());
         }
+        #[cfg(windows)]
+        let captured = Some(crate::executor::Captured::capture(&canonical)?);
         let id = self.next_id.checked_add(1).ok_or_else(|| io::Error::other("File ID exhausted"))?;
         self.next_id = id;
         self.paths.insert(canonical.clone());
         self.files.push(FileEntry {
             id,
+            #[cfg(windows)]
+            captured,
             path: canonical,
             selected: true,
             target_override: None,
@@ -395,7 +403,10 @@ mod tests {
 
     fn row(id: u64, path: &str) -> FileEntry {
         FileEntry {
-            id, path: PathBuf::from(path), selected: true, target_override: None,
+            id,
+            #[cfg(windows)]
+            captured: None,
+            path: PathBuf::from(path), selected: true, target_override: None,
             length: 10, created: Some(UNIX_EPOCH), modified: Some(UNIX_EPOCH),
         }
     }

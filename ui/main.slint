@@ -1,65 +1,400 @@
-import { ListView } from "std-widgets.slint";
-export struct FileRow { original: string, proposed: string, selected: bool }
+import { ListView, ScrollView, ComboBox, LineEdit } from "std-widgets.slint";
+
+export struct FileRow { id: string, original: string, proposed: string, selected: bool, invalid: bool, changed: bool }
+export struct RuleRow { label: string, enabled: bool }
+
+global Xar {
+    out property <color> window: #11171c;
+    out property <color> panel: #13181d;
+    out property <color> field: #0a0f13;
+    out property <color> border: #313b43;
+    out property <color> text: #e5eaed;
+    out property <color> title: #f5f8fa;
+    out property <color> cyan: #1ecfee;
+    out property <color> muted: #9aa8b2;
+    out property <color> success: #6bdd82;
+    out property <color> warning: #c5a36b;
+    out property <color> error: #e17d7d;
+}
+
+component Label inherits Text {
+    color: Xar.text; font-size: 14px; vertical-alignment: center;
+}
+component Action inherits Rectangle {
+    in property <string> label;
+    in property <bool> enabled: true;
+    in property <bool> primary: false;
+    in property <bool> flat: false;
+    in property <bool> navigation-tab: false;
+    in property <bool> path-field: false;
+    in property <image> symbol;
+    in property <bool> icon-only: false;
+    in property <bool> selected: false;
+    callback clicked;
+    min-width: 32px; height: 32px;
+    horizontal-stretch: 0; vertical-stretch: 0;
+    border-radius: 6px; border-width: root.navigation-tab || (root.flat && !keys.has-focus) ? 0px : 1px;
+    border-color: root.enabled && (touch.has-hover || keys.has-focus) ? Xar.cyan : (root.primary && root.enabled ? #52717b : Xar.border);
+    background: root.navigation-tab ? transparent : (touch.has-hover && root.enabled ? #233039 : (root.path-field ? Xar.field : (root.flat ? transparent : #1d242a)));
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if root.enabled {root.clicked();} }
+    forward-focus: keys;
+    if !root.icon-only: Label {
+        text: root.label; font-size: 13px;
+        color: root.navigation-tab && root.selected ? Xar.cyan : (!root.enabled ? Xar.muted : (root.selected ? Xar.cyan : ((root.navigation-tab || root.flat) && !touch.has-hover ? Xar.muted : Xar.text)));
+        x: root.path-field ? 10px : 0px;
+        width: root.width - (root.path-field ? 20px : 0px);
+        horizontal-alignment: root.path-field ? left : center;
+        overflow: elide;
+        font-weight: 400;
+    }
+    if root.icon-only: Image {
+        x: (parent.width - self.width)/2; y: (parent.height - self.height)/2;
+        width: 16px; height: 16px; source: root.symbol; colorize: !root.enabled ? Xar.muted : (touch.has-hover || root.selected ? Xar.cyan : (root.flat ? Xar.muted : Xar.text));
+    }
+    if root.navigation-tab && (root.selected || keys.has-focus || touch.has-hover): Rectangle {
+        x: 2px; y: parent.height - 2px; width: parent.width - 4px; height: 1px;
+        background: root.selected ? Xar.cyan : (keys.has-focus ? Xar.text : Xar.muted);
+    }
+    touch := TouchArea { enabled: root.enabled; clicked => {keys.focus();root.clicked();} }
+    keys := FocusScope {
+        x: 0px; y: 0px; width: 0px; height: 0px; enabled: root.enabled;
+        key-pressed(event) => {
+            if event.text == " " || event.text == "\n" {root.clicked();return accept;}
+            return reject;
+        }
+    }
+}
+// Paths are read-only; both surfaces invoke the same existing native picker.
+component XarCheckBox inherits Rectangle {
+    in property <string> text;
+    in property <bool> enabled: true;
+    in-out property <bool> checked;
+    callback toggled;
+    min-height: 24px; min-width: root.text == "" ? 18px : 30px + check-label.preferred-width;
+    horizontal-stretch: 0;
+    accessible-role: checkbox;
+    accessible-checkable: true;
+    accessible-enabled: root.enabled;
+    accessible-label: root.text;
+    accessible-checked <=> root.checked;
+    accessible-action-default => { if root.enabled {root.checked = !root.checked; root.toggled();} }
+    forward-focus: keys;
+    Rectangle {
+        x: root.text == "" ? (root.width - self.width)/2 : 0px;
+        y: (root.height - self.height)/2;
+        width: 18px; height: 18px;
+        border-width: 1px; border-radius: 2px;
+        border-color: root.enabled && (root.checked || touch.has-hover || keys.has-focus) ? Xar.cyan : Xar.muted;
+        background: root.checked ? (root.enabled ? Xar.cyan : #313b43) : Xar.field;
+        if root.checked: Label {width: parent.width; height: parent.height; text: "✓"; font-size: 13px; font-weight: 400; color: root.enabled ? #04161e : Xar.muted; horizontal-alignment: center;}
+    }
+    check-label := Label {
+        x: 30px; y: 0px; width: max(0px, root.width - 30px); height: root.height;
+        text: root.text; visible: root.text != "";
+        color: root.enabled && (root.checked || touch.has-hover) ? Xar.text : Xar.muted;
+        overflow: elide;
+    }
+    touch := TouchArea {enabled: root.enabled; clicked => {keys.focus();root.checked = !root.checked; root.toggled();}}
+    keys := FocusScope {
+        x: 0px; y: 0px; width: 0px; height: 0px; enabled: root.enabled;
+        key-pressed(event) => {if event.text == " " || event.text == "\n" {root.checked = !root.checked; root.toggled(); return accept;} return reject;}
+    }
+}
+component ResizeZone inherits TouchArea {
+    in property <int> direction;
+    callback resize(int);
+    pointer-event(event) => {if event.button == PointerEventButton.left && event.kind == PointerEventKind.down {root.resize(root.direction);}}
+}
+component PreviewPane inherits Rectangle {
+    in property <string> label;
+    in property <image> picture;
+    in property <bool> crop-mode: false;
+    in property <bool> crop-enabled: false;
+    in property <float> aspect: 1;
+    in property <float> crop-left: 0;
+    in property <float> crop-top: 0;
+    in property <float> crop-width: 1;
+    in property <float> crop-height: 1;
+    callback position(float, float);
+    background: Xar.field; border-color: Xar.border; border-width: 1px; border-radius: 6px;
+    Label { x: 12px; y: 8px; height: 24px; text: root.label; font-weight: 400; }
+    if !root.crop-mode: Image {
+        x: 8px; y: 40px; width: max(0px, parent.width - 16px); height: max(0px, parent.height - 48px);
+        source: root.picture; image-fit: contain;
+    }
+    if root.crop-mode: Rectangle {
+        width: min(max(0px, parent.width - 16px), max(0px, parent.height - 48px) * max(0.001, root.aspect));
+        height: self.width / max(0.001, root.aspect);
+        x: (parent.width - self.width) / 2;
+        y: 40px + (max(0px, parent.height - 48px) - self.height) / 2;
+        Image {width: parent.width; height: parent.height; source: root.picture; image-fit: fill;}
+        Rectangle {x: 0px; y: 0px; width: parent.width; height: parent.height * root.crop-top; background: #00000088;}
+        Rectangle {x: 0px; y: parent.height * (root.crop-top + root.crop-height); width: parent.width; height: parent.height - self.y; background: #00000088;}
+        Rectangle {x: 0px; y: parent.height * root.crop-top; width: parent.width * root.crop-left; height: parent.height * root.crop-height; background: #00000088;}
+        Rectangle {x: parent.width * (root.crop-left + root.crop-width); y: parent.height * root.crop-top; width: parent.width - self.x; height: parent.height * root.crop-height; background: #00000088;}
+        Rectangle {
+            x: parent.width * root.crop-left; y: parent.height * root.crop-top;
+            width: parent.width * root.crop-width; height: parent.height * root.crop-height;
+            border-width: 2px; border-color: Xar.cyan; background: transparent;
+        }
+        TouchArea {
+            enabled: root.crop-enabled && self.width > 0px && self.height > 0px;
+            pointer-event(event) => {
+                if event.button == PointerEventButton.left && event.kind == PointerEventKind.up {
+                    root.position(max(0, min(1, self.mouse-x / self.width)), max(0, min(1, self.mouse-y / self.height)));
+                }
+            }
+        }
+    }
+}
+
+component TextCard inherits Rectangle {
+    in property <TextRow> entry;
+    height: 72px;
+    Rectangle {x: 0px; y: 0px; width: parent.width; height: parent.height - 8px; background: Xar.panel; border-color: Xar.border; border-width: 1px; border-radius: 6px;}
+    HorizontalLayout {
+        x: 10px; y: 4px; width: parent.width - 20px; height: 24px; spacing: 8px;
+        Label {text: root.entry.title; font-weight: 400; overflow: elide; horizontal-stretch: 1;}
+        Label {text: root.entry.status; color: root.entry.severity == 2 ? Xar.error : (root.entry.severity == 1 ? Xar.warning : Xar.success); font-size: 11px;}
+    }
+    Label {x: 10px; y: 28px; width: parent.width - 20px; height: 31px; text: root.entry.detail; font-size: 11px; color: Xar.muted; wrap: word-wrap; overflow: elide; vertical-alignment: top;}
+}
+
+
+
 export component MainWindow inherits Window {
     title: "RenameXar";
-    background: #11171c;
+    background: Xar.window;
     preferred-width: 1120px;
     preferred-height: 760px;
     min-width: 800px;
     min-height: 560px;
+    no-frame: true;
     default-font-family: "Segoe UI";
     default-font-size: 14px;
-    no-frame: true;
+    in-out property <bool> english: false;
+    in-out property <bool> recursive: false;
+    in-out property <bool> per-folder: false;
+    in-out property <bool> collapsed: false;
+    in property <bool> busy: false;
+    in property <bool> has-check: false;
     in property <[FileRow]> rows;
+    in property <[RuleRow]> rule-rows;
+    in property <[string]> rule-types;
+    in property <int> active-rule: -1;
+    in property <string> active-file: "";
+    in property <string> active-path: "";
+    in-out property <string> filter-text: "";
+    in-out property <string> override-text: "";
+    in-out property <string> rule-a: "";
+    in-out property <string> rule-b: "";
+    in-out property <string> rule-c: "";
+    in property <string> label-a: "";
+    in property <string> label-b: "";
+    in property <string> label-c: "";
+    in property <string> rule-error: "";
+    in property <string> summary: "";
+    in property <string> status: "";
+    in property <string> check-message: "";
+    in-out property <bool> check-open: false;
+    in-out property <bool> settings-open: false;
+    property <bool> editable: !root.busy && !root.check-open && !root.settings-open;
+
     callback window-command(int);
+    callback pick(bool);
+    callback dialog-finished();
+    callback import-finished();
+    callback select-file(string, bool);
+    callback activate-file(string);
+    callback file-command(int);
+    callback filter-changed(string);
+    callback numbering-changed(bool);
+    callback add-rule(int);
+    callback select-rule(int);
+    callback rule-command(int);
+    callback edit-rule(string,string,string);
+    callback override-name(string,bool);
+    callback language-changed(bool);
+    callback check-job();
+    callback check-finished();
+
     VerticalLayout {
-        padding: 12px;
-        spacing: 9px;
+        padding: 12px; spacing: 9px;
         HorizontalLayout {
-            height: 44px;
-            spacing: 8px;
+            height: 44px; spacing: 8px;
             Image { source: @image-url("xar-mark.svg"); width: 28px; height: 28px; }
-            Text { text: "Rename"; color: #f5f8fa; font-size: 22px; font-weight: 700; vertical-alignment: center; }
-            Text { text: "Xar"; color: #1ecfee; font-size: 22px; font-weight: 700; vertical-alignment: center; }
+            HorizontalLayout {
+                spacing: 0px;
+                Label { text: "Rename"; color: Xar.title; font-size: 22px; font-weight: 700; }
+                Label { text: "Xar"; color: Xar.cyan; font-size: 22px; font-weight: 700; }
+            }
             Rectangle {
                 horizontal-stretch: 1;
-                Text { text: "0.1.0 · Development"; color: #9aa8b2; font-size: 11px; vertical-alignment: center; }
+                Label { text: "0.1.0 · " + (root.english ? "Development" : "Entwicklung"); color: Xar.muted; font-size: 11px; }
                 TouchArea { pointer-event(event) => { if event.kind == PointerEventKind.down && event.button == PointerEventButton.left { root.window-command(3); } } }
             }
             for label[index] in ["−", "□", "×"]: Rectangle {
                 width: 32px; height: 25px; background: hit.has-hover ? #233039 : transparent;
-                Text { text: label; color: #e5eaed; horizontal-alignment: center; vertical-alignment: center; }
+                Label { text: label; horizontal-alignment: center; }
                 hit := TouchArea { clicked => { root.window-command(index); } }
             }
         }
-        Text { text: "Entwicklungsstand — Dateiausführung noch gesperrt"; color: #c5a36b; height: 32px; vertical-alignment: center; }
+        HorizontalLayout {
+            height: 32px; spacing: 8px;
+            Action { label: root.english ? "+ Files" : "+ Dateien"; width: 94px; enabled: root.editable; clicked => { root.pick(true); } }
+            Action { label: root.english ? "+ Folder" : "+ Ordner"; width: 94px; enabled: root.editable; clicked => { root.pick(false); } }
+            XarCheckBox { text: root.english ? "Subfolders" : "Unterordner"; checked <=> root.recursive; enabled: root.editable; }
+            Rectangle { horizontal-stretch: 1; }
+            LineEdit {
+                width: 112px; height: 32px;
+                placeholder-text: root.english ? "Extension" : "Dateiendung";
+                text <=> root.filter-text; enabled: root.editable;
+                edited(value) => { root.filter-changed(value); }
+            }
+            Action { label: "A–Z"; width: 44px; enabled: root.editable; clicked => { root.file-command(0); } }
+            Action { label: "Z–A"; width: 44px; enabled: root.editable; clicked => { root.file-command(1); } }
+            Action { label: root.english ? "Remove" : "Entfernen"; width: 82px; enabled: root.editable && root.active-file != ""; clicked => { root.file-command(2); } }
+            Action { label: root.english ? "Clear" : "Leeren"; width: 62px; enabled: root.editable; clicked => { root.file-command(3); } }
+        }
         Rectangle {
-            vertical-stretch: 1;
-            background: #0a0f13; border-color: #313b43; border-width: 1px; border-radius: 6px;
+            vertical-stretch: 1; background: Xar.field; border-color: Xar.border; border-width: 1px; border-radius: 6px;
             VerticalLayout {
                 padding: 1px; spacing: 0px;
-                HorizontalLayout {
-                    height: 32px; padding: 8px;
-                    Text { text: "Originalname"; color: #e5eaed; font-weight: 700; horizontal-stretch: 1; }
-                    Rectangle { width: 1px; background: #313b43; }
-                    Text { text: "Neuer Dateiname"; color: #e5eaed; font-weight: 700; horizontal-stretch: 1; }
+                Rectangle {
+                    height: 32px; background: Xar.panel;
+                    HorizontalLayout {
+                        padding-left: 8px; padding-right: 8px; spacing: 8px;
+                        Action { label: "✓"; width: 28px; flat: true; enabled: root.editable; clicked => { root.file-command(4); } }
+                        Action { label: "–"; width: 28px; flat: true; enabled: root.editable; clicked => { root.file-command(5); } }
+                        Rectangle {
+                            horizontal-stretch: 1;
+                            Label { x: 0px; width: parent.width / 2 - 5px; text: root.english ? "Original name" : "Originalname"; font-weight: 700; overflow: elide; }
+                            Rectangle { x: parent.width / 2; width: 1px; height: parent.height; background: Xar.border; }
+                            Label { x: parent.width / 2 + 8px; width: parent.width / 2 - 8px; text: root.english ? "New file name" : "Neuer Dateiname"; font-weight: 700; overflow: elide; }
+                        }
+                    }
                 }
-                ListView {
-                    for row in root.rows: HorizontalLayout {
-                        height: 29px; padding: 8px;
-                        Text { text: row.original; color: #e5eaed; overflow: elide; horizontal-stretch: 1; }
-                        Text { text: row.proposed; color: #e5eaed; overflow: elide; horizontal-stretch: 1; }
+                if root.rows.length == 0: Label {
+                    vertical-stretch: 1;
+                    text: root.english ? "Import files or folders, or drop files here." : "Dateien oder Ordner hinzufügen oder hier ablegen.";
+                    color: Xar.muted; horizontal-alignment: center; wrap: word-wrap;
+                }
+                if root.rows.length > 0: ListView {
+                    vertical-stretch: 1; horizontal-scrollbar-policy: always-off; viewport-width: self.visible-width;
+                    for row[index] in root.rows: Rectangle {
+                        height: 29px;
+                        background: row.id == root.active-file ? #14343e : (index % 2 == 0 ? Xar.field : #13181d);
+                        HorizontalLayout {
+                            padding-left: 8px; padding-right: 8px; spacing: 8px;
+                            XarCheckBox { width: 64px; checked: row.selected; enabled: root.editable; toggled => { root.select-file(row.id,self.checked); } }
+                            Rectangle {
+                                horizontal-stretch: 1;
+                                Label { x: 0px; width: parent.width / 2 - 5px; text: row.original; color: row.selected ? Xar.text : Xar.muted; overflow: elide; }
+                                Rectangle { x: parent.width / 2; width: 1px; height: parent.height; background: Xar.border; }
+                                Label { x: parent.width / 2 + 8px; width: parent.width / 2 - 8px; text: row.proposed; overflow: elide; color: row.invalid ? Xar.error : (row.changed ? Xar.cyan : Xar.muted); }
+                                TouchArea { enabled: root.editable; clicked => { root.activate-file(row.id); } }
+                            }
+                        }
                     }
                 }
             }
         }
-        Text { text: "Bearbeitungsregeln"; color: #e5eaed; font-weight: 700; height: 32px; }
+        if root.active-file != "": HorizontalLayout {
+            height: 32px; spacing: 6px;
+            Label { text: root.active-path; color: Xar.muted; font-size: 11px; overflow: elide; horizontal-stretch: 1; }
+            Action { label: "↑"; width: 32px; enabled: root.editable; clicked => { root.file-command(6); } }
+            Action { label: "↓"; width: 32px; enabled: root.editable; clicked => { root.file-command(7); } }
+            LineEdit { text <=> root.override-text; width: 168px; enabled: root.editable; placeholder-text: root.english ? "Individual name" : "Individueller Name"; }
+            Action { label: root.english ? "Apply" : "Setzen"; width: 62px; enabled: root.editable; clicked => { root.override-name(root.override-text,true); } }
+            Action { label: root.english ? "Reset" : "Reset"; width: 56px; flat: true; enabled: root.editable; clicked => { root.override-name("",false); } }
+        }
         HorizontalLayout {
-            height: 32px;
-            Text { text: "/"; color: #1ecfee; font-weight: 700; vertical-alignment: center; }
-            Text { text: "by RendoXar"; color: #e5eaed; font-size: 12px; font-weight: 700; vertical-alignment: center; }
+            height: 32px; spacing: 8px;
+            Action { label: (root.collapsed ? "▸ " : "▾ ") + (root.english ? "Rules" : "Regeln"); flat: true; width: 86px; clicked => { root.collapsed = !root.collapsed; } }
             Rectangle { horizontal-stretch: 1; }
-            Text { text: "Ausführung gesperrt"; color: #9aa8b2; vertical-alignment: center; }
+            if !root.collapsed: ComboBox { model: root.rule-types; width: 168px; enabled: root.editable; selected(value) => { if self.current-index > 0 {root.add-rule(self.current-index - 1); self.current-index = 0;} } }
+            if !root.collapsed: XarCheckBox { text: root.english ? "Per folder" : "Je Ordner"; checked <=> root.per-folder; enabled: root.editable; toggled => {root.numbering-changed(self.checked);} }
+        }
+        if !root.collapsed: ScrollView {
+            height: 44px; vertical-scrollbar-policy: always-off;
+            viewport-width: max(self.visible-width, root.rule-rows.length * 144px);
+            HorizontalLayout {
+                spacing: 4px; alignment: start;
+                for rule[index] in root.rule-rows: Action {
+                    label: (rule.enabled ? "✓ " : "– ") + (index + 1) + " " + rule.label;
+                    width: 140px; selected: index == root.active-rule; enabled: root.editable;
+                    clicked => {root.select-rule(index);}
+                }
+            }
+        }
+        if !root.collapsed && root.active-rule >= 0: HorizontalLayout {
+            height: 32px; spacing: 6px;
+            if root.label-a != "": Label {text: root.label-a; font-size: 11px; color: Xar.muted;}
+            if root.label-a != "": LineEdit {text <=> root.rule-a; enabled: root.editable; horizontal-stretch: 1; edited(value) => {root.edit-rule(value,root.rule-b,root.rule-c);} }
+            if root.label-b != "": Label {text: root.label-b; font-size: 11px; color: Xar.muted;}
+            if root.label-b != "": LineEdit {text <=> root.rule-b; enabled: root.editable; horizontal-stretch: 1; edited(value) => {root.edit-rule(root.rule-a,value,root.rule-c);} }
+            if root.label-c != "": Label {text: root.label-c; font-size: 11px; color: Xar.muted;}
+            if root.label-c != "": LineEdit {text <=> root.rule-c; enabled: root.editable; width: 54px; edited(value) => {root.edit-rule(root.rule-a,root.rule-b,value);} }
+            Action {label: root.english ? "On/off" : "An/aus"; width: 64px; enabled: root.editable; clicked => {root.rule-command(0);} }
+            Action {label: "←"; width: 32px; enabled: root.editable; clicked => {root.rule-command(1);} }
+            Action {label: "→"; width: 32px; enabled: root.editable; clicked => {root.rule-command(2);} }
+            Action {label: "×"; width: 32px; enabled: root.editable; clicked => {root.rule-command(3);} }
+        }
+        if root.rule-error != "": Label { text: root.rule-error; color: Xar.error; height: 20px; overflow: elide; }
+        Label {text: root.summary; color: Xar.muted; font-size: 11px; height: 18px; overflow: elide;}
+        HorizontalLayout {
+            height: 32px; spacing: 10px;
+            Label {text: "/"; color: Xar.cyan; font-weight: 700;}
+            Label {text: "by RendoXar"; font-size: 12px; font-weight: 700;}
+            Action {label: root.english ? "Settings" : "Einstellungen"; flat: true; width: 94px; enabled: root.editable; clicked => {root.settings-open = true;} }
+            Action {label: root.english ? "History" : "Verlauf"; flat: true; width: 64px; enabled: false;}
+            Label {text: root.status; color: Xar.muted; font-size: 11px; horizontal-stretch: 1; overflow: elide;}
+            Action {label: root.english ? "Check job" : "Auftrag prüfen"; width: 144px; primary: true; enabled: root.editable && root.has-check; clicked => {root.check-job();} }
         }
     }
+    if root.settings-open: Rectangle {
+        width: parent.width; height: parent.height; background: #00000088;
+        TouchArea {}
+        Rectangle {
+            width: min(460px,parent.width - 40px); height: 180px; background: Xar.panel; border-color: Xar.border; border-width: 1px; border-radius: 6px;
+            TouchArea {}
+            VerticalLayout {
+                padding: 18px; spacing: 10px;
+                Label {text: root.english ? "Settings · General" : "Einstellungen · Allgemein"; color: Xar.title; font-size: 19px; height: 28px;}
+                HorizontalLayout {
+                    height: 32px;
+                    Label {text: root.english ? "Language" : "Sprache"; horizontal-stretch: 1;}
+                    ComboBox {model: ["Deutsch","English"]; width: 160px; current-index: root.english ? 1 : 0; selected(value) => {root.language-changed(self.current-index == 1);} }
+                }
+                Label {text: root.english ? "Portable profiles and history are not connected yet." : "Portable Profile und Verlauf sind noch nicht angebunden."; color: Xar.muted; wrap: word-wrap; vertical-stretch: 1;}
+                HorizontalLayout { Rectangle {horizontal-stretch: 1;} Action {label: root.english ? "Close" : "Schließen"; width: 90px; clicked => {root.settings-open = false;}} }
+            }
+        }
+    }
+    if root.check-open: Rectangle {
+        width: parent.width; height: parent.height; background: #00000088;
+        TouchArea {}
+        Rectangle {
+            width: min(520px,parent.width - 40px); height: 200px; background: Xar.panel; border-color: Xar.border; border-width: 1px; border-radius: 6px;
+            TouchArea {}
+            VerticalLayout {
+                padding: 18px; spacing: 10px;
+                Label {text: root.english ? "Job review" : "Auftragsprüfung"; font-size: 19px; color: Xar.title; height: 28px;}
+                Label {text: root.check-message; wrap: word-wrap; vertical-stretch: 1;}
+                Label {text: root.english ? "Execution remains disabled pending native validation." : "Ausführung bleibt bis zur nativen Prüfung gesperrt."; color: Xar.warning; wrap: word-wrap; height: 32px;}
+                HorizontalLayout {Rectangle {horizontal-stretch: 1;} Action {label: root.english ? "Close" : "Schließen"; width: 90px; clicked => {root.check-open = false;}}}
+            }
+        }
+    }
+    ResizeZone { direction: 4; x: 5px; y: 0px; width: parent.width - 10px; height: 5px; resize(d) => {root.window-command(d);} }
+    ResizeZone { direction: 5; x: 5px; y: parent.height - 5px; width: parent.width - 10px; height: 5px; resize(d) => {root.window-command(d);} }
+    ResizeZone { direction: 6; x: 0px; y: 5px; width: 5px; height: parent.height - 10px; resize(d) => {root.window-command(d);} }
+    ResizeZone { direction: 7; x: parent.width - 5px; y: 5px; width: 5px; height: parent.height - 10px; resize(d) => {root.window-command(d);} }
+    ResizeZone { direction: 8; x: 0px; y: 0px; width: 5px; height: 5px; resize(d) => {root.window-command(d);} }
+    ResizeZone { direction: 9; x: parent.width - 5px; y: 0px; width: 5px; height: 5px; resize(d) => {root.window-command(d);} }
+    ResizeZone { direction: 10; x: 0px; y: parent.height - 5px; width: 5px; height: 5px; resize(d) => {root.window-command(d);} }
+    ResizeZone { direction: 11; x: parent.width - 5px; y: parent.height - 5px; width: 5px; height: 5px; resize(d) => {root.window-command(d);} }
 }
