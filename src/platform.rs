@@ -13,9 +13,9 @@ use std::path::Path;
 use windows_sys::Win32::{
     Foundation::HANDLE,
     Storage::FileSystem::{
-        FileIdInfo, FileRenameInfo, GetFileInformationByHandle, GetFileInformationByHandleEx,
+        FileDispositionInfo, FileIdInfo, FileRenameInfo, GetFileInformationByHandle, GetFileInformationByHandleEx,
         GetFinalPathNameByHandleW, GetVolumeInformationByHandleW, SetFileInformationByHandle,
-        BY_HANDLE_FILE_INFORMATION, FILE_ADD_FILE, FILE_RENAME_INFO, FILE_TRAVERSE,
+        BY_HANDLE_FILE_INFORMATION, FILE_ADD_FILE, FILE_DISPOSITION_INFO, FILE_RENAME_INFO, FILE_TRAVERSE, FILE_GENERIC_READ,
         FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
         FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO, FILE_READ_ATTRIBUTES, FILE_SHARE_READ,
         FILE_SHARE_WRITE,
@@ -252,15 +252,26 @@ impl Directory {
     /// Check that the opened file is a regular, single-link directory entry,
     /// not an alias/reparse point. DELETE access is acquired only for execution.
     pub fn open_source(&self, name: &str, for_rename: bool) -> io::Result<Source> {
+        self.open_checked(name, for_rename, false)
+    }
+
+    /// Only application metadata readers may request data access.
+    pub(crate) fn open_metadata(&self, name: &str, mutate: bool) -> io::Result<Source> {
+        self.open_checked(name, mutate, true)
+    }
+
+    fn open_checked(&self, name: &str, for_rename: bool, metadata: bool) -> io::Result<Source> {
         crate::planner::validate_name(name).map_err(invalid)?;
         let current = Self::open(&self.path)?;
         if current.id != self.id {
             return Err(invalid("Directory identity changed"));
         }
-        let access = FILE_READ_ATTRIBUTES | if for_rename { 0x0001_0000 } else { 0 };
+        let access = FILE_READ_ATTRIBUTES
+            | if for_rename { 0x0001_0000 } else { 0 }
+            | if metadata { FILE_GENERIC_READ } else { 0 };
         let file = OpenOptions::new()
             .access_mode(access)
-            .share_mode(if for_rename {
+             .share_mode(if for_rename || metadata {
                 FILE_SHARE_READ
             } else {
                 FILE_SHARE_READ | FILE_SHARE_WRITE
@@ -293,6 +304,7 @@ impl Directory {
             file,
             id,
             for_rename,
+            metadata,
             directory: self.id.clone(),
         })
     }
@@ -302,12 +314,74 @@ pub struct Source {
     file: File,
     id: Identity,
     for_rename: bool,
+    metadata: bool,
     directory: Identity,
 }
 
 impl Source {
     pub fn stamp(&self) -> io::Result<Stamp> {
         stamp(&self.file)
+    }
+
+    pub(crate) fn metadata_reader(&self) -> io::Result<&File> {
+        if !self.metadata {
+            return Err(invalid("Not an application metadata handle"));
+        }
+        Ok(&self.file)
+    }
+
+    /// Called only after the journal on this exact handle has been validated.
+    pub(crate) fn delete_metadata(&self, directory: &Directory, name: &str) -> io::Result<()> {
+        if !self.metadata || !self.for_rename || self.directory != directory.id {
+            return Err(invalid("Unconfirmed metadata removal"));
+        }
+        let (_, _pins) = directory.pin_path()?;
+        self.verify_location(directory, name)?;
+        self.verify_identity_and_type(&self.id)?;
+        let info = FILE_DISPOSITION_INFO { DeleteFile: 1 };
+        if unsafe {
+            SetFileInformationByHandle(
+                handle(&self.file),
+                FileDispositionInfo,
+                (&info as *const FILE_DISPOSITION_INFO).cast(),
+                size_of::<FILE_DISPOSITION_INFO>() as u32,
+            )
+        } == 0
+        {
+            return Err(native_error("SetFileInformationByHandle(FileDispositionInfo)"));
+        }
+        Ok(())
+    }
+
+    /// Cross-directory movement is restricted to validated application metadata.
+    pub(crate) fn move_metadata(
+        &self,
+        from: &Directory,
+        to: &Directory,
+        name: &str,
+    ) -> io::Result<()> {
+        if !self.metadata || !self.for_rename || self.directory != from.id
+            || self.id.volume != to.id.volume
+        {
+            return Err(invalid("Unconfirmed metadata movement"));
+        }
+        let (_, _source_pins) = from.pin_path()?;
+        self.verify_location(from, name)?;
+        self.verify_identity_and_type(&self.id)?;
+        self.rename_into(to, name)
+    }
+
+    fn verify_identity_and_type(&self, expected: &Identity) -> io::Result<()> {
+        if identity(&self.file)? != *expected {
+            return Err(invalid("Identity changed"));
+        }
+        let info = information(&self.file)?;
+        if info.nNumberOfLinks != 1
+            || info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT) != 0
+        {
+            return Err(invalid("Source type or link count changed"));
+        }
+        Ok(())
     }
 
     pub fn verify_location(&self, directory: &Directory, name: &str) -> io::Result<()> {
@@ -341,22 +415,18 @@ impl Source {
         if !self.for_rename || self.directory != directory.id || &self.id != expected {
             return Err(invalid("Unconfirmed source or directory identity"));
         }
-        if identity(&self.file)? != *expected || identity(&directory.file)? != directory.id {
-            return Err(invalid("Identity changed"));
-        }
-        let info = information(&self.file)?;
-        if info.nNumberOfLinks != 1
-            || info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)
-                != 0
-        {
-            return Err(invalid("Source type or link count changed"));
-        }
-        crate::planner::validate_name(target).map_err(invalid)?;
+        self.verify_identity_and_type(expected)?;
         let (parent, _pins) = directory.pin_path()?;
         let source_path = actual_path(&self.file)?;
         if source_path.parent() != Some(parent.as_path()) {
             return Err(invalid("Source left the confirmed directory"));
         }
+        self.rename_into(directory, target)
+    }
+
+    fn rename_into(&self, directory: &Directory, target: &str) -> io::Result<()> {
+        crate::planner::validate_name(target).map_err(invalid)?;
+        let (parent, _pins) = directory.pin_path()?;
         // Documented Win32 absolute-path form, still bound to the source
         // handle. No second attempt and no path-based overwrite fallback.
         let destination = parent.join(target);

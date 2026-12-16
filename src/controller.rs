@@ -1027,24 +1027,40 @@ impl Controller {
         {
             match renamexar::executor::recovery_pending() {
                 Ok(names) => {
+                    let single = names.len() == 1;
                     for name in names {
                         rows.push(
                             format!("{} · {}", t(en, "Wiederherstellung", "Recovery"), name).into(),
                         );
-                        self.history_details.push(format!("{}\n{}",name,t(en,"Offener Auftrag. Wiederherstellung vor neuen Umbenennungen erforderlich.","Unresolved job. Resolve recovery before starting a new rename.")));
+                        let detail = renamexar::executor::recovery_detail(&name);
+                        let actionable = match &detail {
+                            Ok(terminal) => *terminal || single,
+                            Err(_) => false,
+                        };
+                        let explanation = match detail {
+                            Ok(true) => t(en, "Abgeschlossenes Journal kann archiviert werden.", "Completed journal can be archived.").to_owned(),
+                            Ok(false) if single => t(en, "Wiederherstellung prüfen.", "Review recovery.").to_owned(),
+                            Ok(false) => t(en, "Weitere offene Journale verhindern die Wiederherstellung.", "Other unresolved journals prevent recovery.").to_owned(),
+                            Err(error) => error.to_string(),
+                        };
+                        self.history_details.push(format!("{name}\n{explanation}"));
                         self.history_choices.push(HistoryChoice {
                             name,
                             from_history: false,
-                            actionable: true,
+                            actionable,
                         });
                     }
                 }
                 Err(e) => errors.push(e.to_string()),
             }
-            match renamexar::executor::history() {
-                Ok(entries) => {
+            match renamexar::executor::history_with_issues() {
+                Ok((entries, issues)) => {
                     for entry in entries {
-                        let state = if entry.restored {
+                        let state = if !entry.verified {
+                            t(en, "Altjournal (ungeprüft)", "Legacy journal (unverified)")
+                        } else if entry.operations == 0 {
+                            t(en, "Keine Änderungen", "No changes")
+                        } else if entry.restored {
                             t(en, "Wiederhergestellt", "Restored")
                         } else {
                             t(en, "Abgeschlossen", "Completed")
@@ -1067,15 +1083,25 @@ impl Controller {
                             .into(),
                         );
                         self.history_details.push(format!(
-                            "{}\n{} {} · {state}",
+                            "{}\n{} / {} {} · {state}",
                             entry.name,
                             entry.operations,
-                            t(en, "Operationen", "operations")
+                            entry.planned_operations,
+                            t(en, "ausgeführte/geplante Operationen", "executed/planned operations")
                         ));
                         self.history_choices.push(HistoryChoice {
                             name: entry.name,
                             from_history: true,
-                            actionable: !entry.restored && !self.recovery_blocked,
+                            actionable: entry.verified && !entry.restored && !self.recovery_blocked,
+                        });
+                    }
+                    for issue in issues {
+                        rows.push(format!("{} · {}", t(en, "Gesperrt", "Blocked"), issue.path.display()).into());
+                        self.history_details.push(format!("{}\n{}", issue.path.display(), issue.reason));
+                        self.history_choices.push(HistoryChoice {
+                            name: String::new(),
+                            from_history: true,
+                            actionable: false,
                         });
                     }
                 }

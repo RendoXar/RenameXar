@@ -592,50 +592,38 @@ fn job_name(name: &str) -> bool {
         })
 }
 
-fn owned_record(path: &Path) -> io::Result<State> {
-    if !path
+fn journal_handle(path: &Path, mutate: bool) -> io::Result<(Directory, crate::platform::Source)> {
+    let name = path
         .file_name()
         .and_then(|n| n.to_str())
-        .is_some_and(job_name)
-    {
-        return Err(invalid("Unknown journal filename"));
-    }
-    reject_reparse_ancestors(path)?;
-    if !fs::symlink_metadata(path)?.is_file() {
-        return Err(invalid("Journal is not a regular file"));
-    }
+        .filter(|n| job_name(n))
+        .ok_or_else(|| invalid("Unknown journal filename"))?;
     let dir = Directory::open(
-        path.parent()
-            .ok_or_else(|| invalid("Missing journal parent"))?,
+        path.parent().ok_or_else(|| invalid("Missing journal parent"))?,
     )?;
-    // The native guard also rejects hardlinks and aliases.
-    let _source = dir.open_source(
-        path.file_name()
-            .and_then(|n| n.to_str())
-            .ok_or_else(|| invalid("Invalid journal name"))?,
-        false,
-    )?;
-    crate::recovery::inspect(path)
+    let source = dir.open_metadata(name, mutate)?;
+    Ok((dir, source))
 }
 
-/// This moves app-owned metadata only, never a user's file. The no-replace
-/// flag is mandatory; both directories are held under the storage lock.
-fn move_record(from: &Path, to: &Path) -> io::Result<()> {
-    use windows_sys::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_WRITE_THROUGH};
-    reject_reparse_ancestors(from)?;
-    reject_reparse_ancestors(to.parent().ok_or_else(|| invalid("Missing destination"))?)?;
-    let wide = |p: &Path| {
-        p.as_os_str()
-            .encode_wide()
-            .chain(std::iter::once(0))
-            .collect::<Vec<_>>()
-    };
-    let a = wide(from);
-    let b = wide(to);
-    if unsafe { MoveFileExW(a.as_ptr(), b.as_ptr(), MOVEFILE_WRITE_THROUGH) } == 0 {
-        return Err(io::Error::last_os_error());
+fn owned_record(path: &Path) -> io::Result<State> {
+    let (_directory, source) = journal_handle(path, false)?;
+    crate::recovery::read_state(source.metadata_reader()?)
+}
+
+/// Archive or reopen only the exact validated journal object. This is
+/// intentionally separate from user-file renaming.
+fn move_record(from: &Path, to: &Path, expected: &State) -> io::Result<()> {
+    let (source_dir, source) = journal_handle(from, true)?;
+    let state = crate::recovery::read_state(source.metadata_reader()?)?;
+    if &state != expected || !state.integrity_verified() {
+        return Err(invalid("Journal changed or lacks checksum protection"));
     }
-    Ok(())
+    let name = from.file_name().and_then(|n| n.to_str()).ok_or_else(|| invalid("Missing journal name"))?;
+    if to.file_name() != from.file_name() {
+        return Err(invalid("Journal name must be preserved"));
+    }
+    let target_dir = Directory::open(to.parent().ok_or_else(|| invalid("Missing destination"))?)?;
+    source.move_metadata(&source_dir, &target_dir, name)
 }
 
 impl Storage {
@@ -651,7 +639,7 @@ impl Storage {
             path.file_name()
                 .ok_or_else(|| invalid("Missing record name"))?,
         );
-        move_record(path, &target)?;
+        move_record(path, &target, &state)?;
         Ok(target)
     }
 }
@@ -661,7 +649,9 @@ pub struct HistoryEntry {
     pub name: String,
     pub files: usize,
     pub operations: usize,
+    pub planned_operations: usize,
     pub restored: bool,
+    pub verified: bool,
     pub created_ns: u128,
 }
 
@@ -678,50 +668,84 @@ pub fn history() -> io::Result<Vec<HistoryEntry>> {
     list_history(&program_dir()?.join("data/history"))
 }
 
+#[derive(Debug)]
+pub struct JournalIssue {
+    pub path: PathBuf,
+    pub reason: String,
+}
+
+pub fn history_with_issues() -> io::Result<(Vec<HistoryEntry>, Vec<JournalIssue>)> {
+    scan_history(&program_dir()?.join("data/history"))
+}
+
 fn list_history(folder: &Path) -> io::Result<Vec<HistoryEntry>> {
+    let (entries, issues) = scan_history(folder)?;
+    if let Some(issue) = issues.first() {
+        return Err(invalid(format!("{}: {}", issue.path.display(), issue.reason)));
+    }
+    Ok(entries)
+}
+
+fn scan_history(folder: &Path) -> io::Result<(Vec<HistoryEntry>, Vec<JournalIssue>)> {
     let entries = match fs::read_dir(folder) {
         Ok(entries) => entries,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok((Vec::new(), Vec::new())),
         Err(e) => return Err(e),
     };
     reject_reparse_ancestors(folder)?;
     let mut result = Vec::new();
+    let mut issues = Vec::new();
     for entry in entries {
         let path = entry?.path();
-        let state = owned_record(&path)?;
-        if !(state.complete || state.restored) {
-            return Err(invalid("Unresolved history record"));
+        match history_entry(&path) {
+            Ok(entry) => result.push(entry),
+            Err(error) => issues.push(JournalIssue { path, reason: error.to_string() }),
         }
-        let name = path
-            .file_name()
-            .and_then(|s| s.to_str())
-            .ok_or_else(|| invalid("Invalid history name"))?
-            .to_owned();
-        let created_ns = name
-            .trim_end_matches(".jsonl")
-            .rsplit_once('-')
-            .and_then(|(_, n)| n.parse().ok())
-            .ok_or_else(|| invalid("Invalid job timestamp"))?;
-        let files = state
-            .steps
-            .iter()
-            .map(|s| (s.file_volume, s.file_id))
-            .collect::<HashSet<_>>()
-            .len();
-        result.push(HistoryEntry {
-            name,
-            files,
-            operations: state.steps.len(),
-            restored: state.restored,
-            created_ns,
-        });
     }
     result.sort_by(|a, b| {
-        b.created_ns
-            .cmp(&a.created_ns)
-            .then_with(|| a.name.cmp(&b.name))
+        b.created_ns.cmp(&a.created_ns).then_with(|| a.name.cmp(&b.name))
     });
-    Ok(result)
+    Ok((result, issues))
+}
+
+fn history_entry(path: &Path) -> io::Result<HistoryEntry> {
+    let state = owned_record(path)?;
+    if !(state.complete || state.restored) {
+        return Err(invalid("Unresolved history record"));
+    }
+    let name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .ok_or_else(|| invalid("Invalid history name"))?
+        .to_owned();
+    let created_ns = name
+        .trim_end_matches(".jsonl")
+        .rsplit_once('-')
+        .and_then(|(_, n)| n.parse().ok())
+        .ok_or_else(|| invalid("Invalid job timestamp"))?;
+    let files = state.steps[..state.forward_applied]
+        .iter()
+        .map(|s| (s.file_volume, s.file_id))
+        .collect::<HashSet<_>>()
+        .len();
+    Ok(HistoryEntry {
+        name,
+        files,
+        operations: state.forward_applied,
+        planned_operations: state.steps.len(),
+        restored: state.restored,
+        verified: state.integrity_verified(),
+        created_ns,
+    })
+}
+
+pub fn recovery_detail(name: &str) -> io::Result<bool> {
+    if !job_name(name) { return Err(invalid("Unknown recovery filename")); }
+    let state = owned_record(&program_dir()?.join("data/recovery").join(name))?;
+    if !state.integrity_verified() {
+        return Err(invalid("Legacy journal: retained without mutation"));
+    }
+    Ok((state.complete || state.restored) && !state.pending_intent)
 }
 
 /// Prune only strictly validated completed/restored app records, never
@@ -737,14 +761,17 @@ fn trim(storage: &Storage, limit: usize) -> io::Result<usize> {
     }
     let entries = list_history(&storage.history)?;
     let mut removed = 0;
-    for entry in entries.into_iter().skip(limit) {
+    for entry in entries.into_iter().filter(|e| e.verified && e.operations > 0).skip(limit) {
         let path = storage.history.join(entry.name);
-        let state = owned_record(&path)?;
+        let (directory, source) = journal_handle(&path, true)?;
+        let state = crate::recovery::read_state(source.metadata_reader()?)?;
         if !state.integrity_verified() || !(state.complete || state.restored) || state.pending_intent {
             return Err(invalid("History record changed or is an unverified legacy journal"));
         }
-        // Only app-owned completed journal files. No directory deletion.
-        fs::remove_file(path)?;
+        // Delete the exact inspected handle, not a second path lookup.
+        let name = path.file_name().and_then(|n| n.to_str()).ok_or_else(|| invalid("Missing journal name"))?;
+        source.delete_metadata(&directory, name)?;
+        drop(source);
         removed += 1;
     }
     Ok(removed)
@@ -765,13 +792,9 @@ fn pending_names(folder: &Path) -> io::Result<Vec<String>> {
     let mut names = Vec::new();
     for entry in entries {
         let path = entry?.path();
-        let _ = owned_record(&path)?;
-        names.push(
-            path.file_name()
-                .and_then(|n| n.to_str())
-                .ok_or_else(|| invalid("Invalid record name"))?
-                .to_owned(),
-        );
+        names.push(path.file_name()
+            .ok_or_else(|| invalid("Missing recovery name"))?
+            .to_string_lossy().into_owned());
     }
     names.sort();
     Ok(names)
@@ -881,6 +904,12 @@ fn review_at(program: &Path, name: &str, from_history: bool) -> io::Result<Resto
     if from_history && !state.complete {
         return Err(invalid("History entry not undoable"));
     }
+    let pending = pending_names(&program.join("data/recovery"))?;
+    if (from_history && !pending.is_empty())
+        || (!from_history && (pending.len() != 1 || pending.first().is_none_or(|n| n != name)))
+    {
+        return Err(invalid("Other unresolved recovery records exist"));
+    }
     let (pending_applied, effective, changed) = review_reverse(&state)?;
     Ok(RestoreReview {
         name: name.into(),
@@ -932,7 +961,7 @@ fn restore_at(
     }
     let path = storage.recovery.join(&review.name);
     if review.from_history {
-        move_record(&storage.history.join(&review.name), &path)?;
+        move_record(&storage.history.join(&review.name), &path, &review.state)?;
     }
     let mut j = Journal::reopen(&path, &review.state)?;
     // A previous reverse intent not yet applied is reused; if the native

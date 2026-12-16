@@ -52,6 +52,8 @@ pub enum Record {
 pub struct State {
     pub steps: Vec<PlannedStep>,
     pub applied: usize,
+    /// Number of confirmed forward operations, retained after rollback.
+    pub forward_applied: usize,
     pub pending_intent: bool,
     pub complete: bool,
     pub rolling_back: bool,
@@ -85,6 +87,7 @@ impl State {
         Ok(Self {
             steps,
             applied: 0,
+            forward_applied: 0,
             pending_intent: false,
             complete: false,
             rolling_back: false,
@@ -144,11 +147,13 @@ impl State {
             Record::Intent { .. } => self.pending_intent = true,
             Record::Applied { .. } => {
                 self.applied += 1;
+                self.forward_applied = self.applied;
                 self.pending_intent = false;
             }
             Record::Complete => self.complete = true,
             Record::Rollback { applied } => {
                 self.applied = *applied;
+                self.forward_applied = *applied;
                 self.pending_intent = false;
                 self.complete = false;
                 self.rolling_back = true;
@@ -409,7 +414,7 @@ fn read_record_line(
     Ok(true)
 }
 
-fn read_state(reader: impl Read) -> io::Result<State> {
+pub(crate) fn read_state(reader: impl Read) -> io::Result<State> {
     let mut reader = BufReader::new(reader.take(MAX_JOURNAL_BYTES + 1));
     let mut line = Vec::new();
     let mut total = 0u64;
