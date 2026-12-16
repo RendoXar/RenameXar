@@ -1,5 +1,5 @@
-//! Single canonical workspace; native file mutations intentionally remain
-//! disconnected until recovery/settings integration and Windows acceptance.
+//! Single canonical workspace with immutable confirmation and worker execution.
+//! Windows integration must pass the combined native acceptance before delivery.
 use crate::{FileRow, MainWindow, RuleRow};
 use renamexar::{files::{ImportReport, Job, Numbering}, rules::{Entry, Rule}};
 use renamexar::settings::{self, Profile, Settings};
@@ -17,11 +17,45 @@ struct PendingDialog {
 }
 type Imported = (Job, ImportReport);
 
+#[cfg(windows)]
+enum Checked {
+    Rename(renamexar::executor::Prepared, HashSet<u64>),
+    Restore(renamexar::executor::RestoreReview),
+    Archive(String),
+}
+#[cfg(windows)]
+impl Checked {
+    fn counts(&self) -> (usize,usize) {
+        match self {
+            Self::Rename(p,_) => (p.changed_files(),p.operations()),
+            Self::Restore(p) => (p.changed_files(),p.operations()),
+            Self::Archive(_) => (0,0),
+        }
+    }
+}
+#[cfg(windows)]
+struct Finished {
+    result: Result<renamexar::executor::Outcome,String>,
+    renamed: HashSet<u64>,
+    archival: bool,
+    retention_warning: Option<String>,
+}
+#[cfg(windows)]
+type CancelFlag = std::sync::Arc<std::sync::atomic::AtomicBool>;
+#[derive(Clone)]
+struct HistoryChoice {
+    name: String,
+    from_history: bool,
+    actionable: bool,
+}
+
 pub struct Controller {
     ui: slint::Weak<MainWindow>,
     job: Job,
     prefs: Settings,
     history_details: Vec<String>,
+    history_choices: Vec<HistoryChoice>,
+    recovery_blocked: bool,
     active_file: Option<u64>,
     active_rule: Option<usize>,
     draft_error: Option<String>,
@@ -29,7 +63,12 @@ pub struct Controller {
     queued_drops: Vec<PathBuf>,
     #[cfg(windows)]
     pending: Option<PendingDialog>,
-    checking: Option<mpsc::Receiver<Result<(usize, usize), String>>>,
+    #[cfg(windows)]
+    checking: Option<mpsc::Receiver<Result<Checked,String>>>,
+    #[cfg(windows)]
+    checked: Option<Checked>,
+    #[cfg(windows)]
+    running: Option<(CancelFlag,mpsc::Receiver<Finished>)>,
 }
 impl Controller {
     pub fn attach(ui: &MainWindow) -> Rc<RefCell<Self>> {
@@ -38,10 +77,12 @@ impl Controller {
         ui.set_history_limit(prefs.history_limit as i32);
         if let Some(e)=load_error {ui.set_settings_message(e.clone().into());ui.set_status(e.into());}
         let state = Rc::new(RefCell::new(Self {
-            ui: ui.as_weak(), job: Job::default(), prefs, history_details: Vec::new(), active_file: None, active_rule: None,
+            ui: ui.as_weak(), job: Job::default(), prefs, history_details: Vec::new(), history_choices: Vec::new(), recovery_blocked: false, active_file: None, active_rule: None,
             draft_error: None, importing: None, queued_drops: Vec::new(),
             #[cfg(windows)] pending: None,
-            checking: None,
+            #[cfg(windows)] checking: None,
+            #[cfg(windows)] checked: None,
+            #[cfg(windows)] running: None,
         }));
         macro_rules! bind {
             ($callback:ident, || $method:ident()) => {{
@@ -70,6 +111,12 @@ impl Controller {
         bind!(on_language_changed, |en| language(en));
         bind!(on_check_job, || check_job());
         bind!(on_check_finished, || check_finished());
+        bind!(on_review_history, |index| review_history(index));
+        bind!(on_confirm_checked, || confirm_checked());
+        bind!(on_dismiss_check, || dismiss_check());
+        bind!(on_cancel_execution, || cancel_execution());
+        bind!(on_execution_finished, || execution_finished());
+        bind!(on_close_result, |history| close_result(history));
         bind!(on_history_limit_changed, |limit| history_limit(limit));
         bind!(on_profile_command, |command,index,name| profile_command(command,index,name));
         bind!(on_open_history, || open_history());
@@ -87,16 +134,19 @@ impl Controller {
             }
             EventResult::Propagate
         });
+        state.borrow_mut().scan_recovery();
         state.borrow_mut().refresh();
         state
     }
 
     pub fn close_requested(&self) -> bool {
-        self.importing.is_none() && self.checking.is_none()
+        #[cfg(windows)]
+        if self.checking.is_some() || self.running.is_some() { return false; }
+        self.importing.is_none()
     }
     fn english(&self) -> bool { self.ui.upgrade().is_some_and(|ui| ui.get_english()) }
     fn editable(&self) -> bool {
-        self.ui.upgrade().is_some_and(|ui| !ui.get_busy() && !ui.get_settings_open() && !ui.get_check_open() && !ui.get_history_open())
+        self.ui.upgrade().is_some_and(|ui| !ui.get_busy() && !ui.get_settings_open() && !ui.get_check_open() && !ui.get_history_open() && !ui.get_result_open())
     }
     fn status(&self, value: impl Into<SharedString>) {
         if let Some(ui) = self.ui.upgrade() { ui.set_status(value.into()); }
@@ -112,7 +162,8 @@ impl Controller {
             count,t(en,"Dateien","files"),p.selected,t(en,"ausgewählt","selected"),
             p.hidden_selected,t(en,"davon ausgeblendet","hidden selected"),
             p.changes,t(en,"Änderungen","changes"),p.invalid_selected,t(en,"ungültig","invalid")).into());
-        ui.set_has_check(p.can_check() && self.draft_error.is_none());
+        ui.set_has_check(p.can_check() && self.draft_error.is_none() && !self.recovery_blocked);
+        ui.set_recovery_blocked(self.recovery_blocked);
         let invalid_draft = self.draft_error.is_some();
         let rows = p.rows.into_iter().filter(|r| r.visible).map(|r| {
             let invalid = r.target.is_err() || (invalid_draft && r.selected);
@@ -334,11 +385,20 @@ impl Controller {
         if let Err(e)=result {ui.set_settings_message(e.clone().into());self.status(e);}
         self.refresh();
     }
+    fn scan_recovery(&mut self) {
+        #[cfg(windows)]
+        {
+            self.recovery_blocked=match renamexar::executor::recovery_pending(){Ok(names)=>!names.is_empty(),Err(e)=>{self.status(e.to_string());true}};
+        }
+        if let Some(ui)=self.ui.upgrade(){ui.set_recovery_blocked(self.recovery_blocked);}
+    }
     fn open_history(&mut self) {
         if !self.editable(){return;}
+        self.scan_recovery();
         let Some(ui)=self.ui.upgrade() else{return;};
         let en=self.english();
-        self.history_details.clear();
+        self.history_details.clear();self.history_choices.clear();
+        ui.set_history_index(-1);ui.set_history_action(false);
         let mut rows:Vec<SharedString>=Vec::new();
         let mut errors:Vec<String>=Vec::new();
         #[cfg(windows)]
@@ -346,7 +406,8 @@ impl Controller {
             match renamexar::executor::recovery_pending() {
                 Ok(names)=>for name in names {
                     rows.push(format!("{} · {}",t(en,"Wiederherstellung","Recovery"),name).into());
-                    self.history_details.push(format!("{}\n{}",name,t(en,"Offener Auftrag. Ausführung bleibt bis zur vollständigen Anbindung gesperrt.","Unresolved job. Execution remains disabled until integration is complete.")));
+                    self.history_details.push(format!("{}\n{}",name,t(en,"Offener Auftrag. Wiederherstellung vor neuen Umbenennungen erforderlich.","Unresolved job. Resolve recovery before starting a new rename.")));
+                    self.history_choices.push(HistoryChoice{name,from_history:false,actionable:true});
                 },
                 Err(e)=>errors.push(e.to_string()),
             }
@@ -358,6 +419,7 @@ impl Controller {
                         .map(renamexar::files::date_utc).unwrap_or_default();
                     rows.push(format!("{date} · {} {} · {state}",entry.files,t(en,"Dateien","files")).into());
                     self.history_details.push(format!("{}\n{} {} · {state}",entry.name,entry.operations,t(en,"Operationen","operations")));
+                    self.history_choices.push(HistoryChoice{name:entry.name,from_history:true,actionable:!entry.restored && !self.recovery_blocked});
                 },
                 Err(e)=>errors.push(e.to_string()),
             }
@@ -368,7 +430,7 @@ impl Controller {
     }
     fn select_history(&mut self,index:i32) {
         if let Some(detail)=usize::try_from(index).ok().and_then(|i|self.history_details.get(i)){
-            if let Some(ui)=self.ui.upgrade(){ui.set_history_detail(detail.as_str().into());}
+            if let Some(ui)=self.ui.upgrade(){ui.set_history_detail(detail.as_str().into());ui.set_history_index(index);ui.set_history_action(self.history_choices.get(index as usize).is_some_and(|x|x.actionable));}
         }
     }
 
@@ -423,11 +485,14 @@ impl Controller {
     }
     fn check_job(&mut self) {
         if !self.editable() || self.draft_error.is_some() {return;}
+        self.scan_recovery();
+        if self.recovery_blocked {self.refresh();return;}
         let preview=self.job.preview();
         if !preview.can_check() {return;}
         #[cfg(windows)]
         {
             use renamexar::executor::{prepare, RequestedChange};
+            let ids:HashSet<u64>=preview.rows.iter().filter(|r|r.changed).map(|r|r.id).collect();
             let requests: Result<Vec<_>,String> = self.job.files().iter().zip(preview.rows).filter(|(_,r)|r.changed)
                 .map(|(f,r)|Ok(RequestedChange {
                     captured:f.captured().ok_or("Missing captured file identity")?.clone(),
@@ -440,7 +505,7 @@ impl Controller {
             self.checking=Some(rx);
             let weak=self.ui.clone();
             std::thread::spawn(move|| {
-                let result=prepare(requests).map(|p|(p.changed_files(),p.operations())).map_err(|e|e.to_string());
+                let result=prepare(requests).map(|p|Checked::Rename(p,ids)).map_err(|e|e.to_string());
                 let _=tx.send(result);
                 let _=weak.upgrade_in_event_loop(|ui|ui.invoke_check_finished());
             });
@@ -448,17 +513,149 @@ impl Controller {
         #[cfg(not(windows))]
         self.status(t(self.english(),"Native Prüfung erfordert Windows.","Native preflight requires Windows."));
     }
+    fn review_history(&mut self,index:i32) {
+        #[cfg(windows)]
+        {
+            let Some(ui)=self.ui.upgrade() else{return;};
+            if !ui.get_history_open() || ui.get_busy() || ui.get_check_open(){return;}
+            let Some(choice)=usize::try_from(index).ok().and_then(|i|self.history_choices.get(i)).cloned() else{return;};
+            if !choice.actionable{return;}
+            ui.set_busy(true);
+            let (tx,rx)=mpsc::channel();self.checking=Some(rx);
+            let weak=self.ui.clone();
+            std::thread::spawn(move||{
+                use renamexar::executor::{review_restore,recovery_is_terminal};
+                let result=(||->std::io::Result<Checked>{
+                    if !choice.from_history && recovery_is_terminal(&choice.name)?{
+                        return Ok(Checked::Archive(choice.name));
+                    }
+                    review_restore(&choice.name,choice.from_history).map(Checked::Restore)
+                })().map_err(|e|e.to_string());
+                let _=tx.send(result);
+                let _=weak.upgrade_in_event_loop(|ui|ui.invoke_check_finished());
+            });
+        }
+        #[cfg(not(windows))]
+        let _=index;
+    }
     fn check_finished(&mut self) {
-        let Some(rx)=self.checking.take() else{return;};
-        let Some(ui)=self.ui.upgrade() else{return;};
-        ui.set_busy(false);
-        let en=self.english();
-        let msg=match rx.try_recv(){
-            Ok(Ok((files,steps)))=>format!("{} {} · {} {}. {}",files,t(en,"Dateien","files"),steps,t(en,"Operationen","operations"),t(en,"Vorabprüfung erfolgreich.","Preflight passed.")),
-            Ok(Err(e))=>format!("{}: {e}",t(en,"Auftrag gesperrt","Job blocked")),
-            Err(e)=>e.to_string(),
-        };
-        ui.set_check_message(msg.into());ui.set_check_open(true);
+        #[cfg(windows)]
+        {
+            let Some(rx)=self.checking.take() else{return;};
+            let Some(ui)=self.ui.upgrade() else{return;};
+            ui.set_busy(false);
+            self.checked=None;
+            ui.set_confirm_label("".into());
+            let en=self.english();
+            let msg=match rx.try_recv(){
+                Ok(Ok(checked))=>{
+                    let (files,steps)=checked.counts();
+                    let (label,message)=match &checked {
+                        Checked::Rename(..)=>(format!("{} {}",files,t(en,"Dateien umbenennen","files — Rename")),
+                            format!("{} {} · {} {}.\n{}",files,t(en,"Dateien","files"),steps,t(en,"Operationen","operations"),t(en,"Die angezeigten Zielnamen werden angewendet. Bestehende Dateien werden nicht überschrieben.","Apply the reviewed names. Existing files will not be overwritten."))),
+                        Checked::Restore(_)=>(format!("{} {}",files,t(en,"Dateien wiederherstellen","files — Restore")),
+                            format!("{} {} · {} {}.\n{}",files,t(en,"Dateien","files"),steps,t(en,"Rückwärtsausführung: ursprüngliche Namen wiederherstellen. Kein Überschreiben.","Reverse the recorded operations to restore original names. No overwriting."))),
+                        Checked::Archive(_)=>(t(en,"Journal archivieren","Archive journal").to_owned(),t(en,"Der Auftrag ist bereits beendet. Nur das abgeschlossene Journal wird in den Verlauf verschoben.","The job is already terminal. Only its completed journal will be archived.").to_owned()),
+                    };
+                    ui.set_confirm_label(label.into());self.checked=Some(checked);message
+                }
+                Ok(Err(e))=>format!("{}: {e}",t(en,"Auftrag gesperrt","Job blocked")),
+                Err(e)=>e.to_string(),
+            };
+            ui.set_check_message(msg.into());ui.set_check_open(true);
+        }
+    }
+    fn dismiss_check(&mut self) {
+        #[cfg(windows)]
+        {self.checked=None;}
+        if let Some(ui)=self.ui.upgrade(){ui.set_check_open(false);ui.set_confirm_label("".into());}
+    }
+    fn confirm_checked(&mut self) {
+        #[cfg(windows)]
+        {
+            use renamexar::executor::{self,Outcome};
+            use std::sync::{Arc,atomic::AtomicBool};
+            let Some(ui)=self.ui.upgrade() else{return;};
+            if !ui.get_check_open() || ui.get_busy() || self.running.is_some(){return;}
+            let Some(checked)=self.checked.take() else{return;};
+            let flag=Arc::new(AtomicBool::new(false));
+            let cancel=flag.clone();
+            let (tx,rx)=mpsc::channel();
+            self.running=Some((flag,rx));
+            let weak=self.ui.clone();
+            let limit=self.prefs.history_limit;
+            ui.set_check_open(false);ui.set_history_open(false);ui.set_busy(true);
+            ui.set_executing(true);ui.set_cancel_requested(false);
+            ui.set_progress_text("0".into());ui.set_progress_value(0.0);
+            std::thread::spawn(move||{
+                let mut last=std::time::Instant::now();
+                let mut progress=|done:usize,total:usize|{
+                    if done!=total && last.elapsed()<std::time::Duration::from_millis(100){return;}
+                    last=std::time::Instant::now();
+                    let text=format!("{done} / {total}");
+                    let fraction=if total==0{1.0}else{done as f32/total as f32};
+                    let _=weak.upgrade_in_event_loop(move|ui|{
+                        ui.set_progress_text(text.into());ui.set_progress_value(fraction);
+                    });
+                };
+                let (result,renamed,archival)=match checked{
+                    Checked::Rename(plan,ids)=>(executor::execute(plan,&cancel,&mut progress),ids,false),
+                    Checked::Restore(review)=>(executor::restore(review,&cancel,&mut progress),HashSet::new(),false),
+                    Checked::Archive(name)=>(executor::archive_terminal(&name).map(|journal|Outcome::Completed{journal,operations:0}),HashSet::new(),true),
+                };
+                let retention_warning=if matches!(&result,Ok(Outcome::Completed{..})){
+                    executor::trim_history(limit).err().map(|e|e.to_string())
+                }else{None};
+                let _=tx.send(Finished{result:result.map_err(|e|e.to_string()),renamed,archival,retention_warning});
+                let _=weak.upgrade_in_event_loop(|ui|ui.invoke_execution_finished());
+            });
+        }
+    }
+    fn cancel_execution(&mut self) {
+        #[cfg(windows)]
+        if let Some((flag,_))=&self.running{
+            flag.store(true,std::sync::atomic::Ordering::Release);
+            if let Some(ui)=self.ui.upgrade(){ui.set_cancel_requested(true);}
+        }
+    }
+    fn execution_finished(&mut self) {
+        #[cfg(windows)]
+        {
+            use renamexar::executor::Outcome;
+            let Some((_,rx))=self.running.take() else{return;};
+            let Some(ui)=self.ui.upgrade() else{return;};
+            ui.set_executing(false);ui.set_busy(false);ui.set_cancel_requested(false);
+            let en=self.english();
+            let message=match rx.try_recv(){
+                Ok(done)=>{
+                    let mut msg=match done.result{
+                        Ok(Outcome::Completed{operations,..})=>{
+                            // Changed rows are no longer the imported originals.
+                            // Remove those rows only, preserving all other work.
+                            self.job.remove(&done.renamed);
+                            if done.archival{t(en,"Journal archiviert.","Journal archived.").to_owned()}
+                            else{format!("{} · {} {}",t(en,"Auftrag abgeschlossen","Job completed"),operations,t(en,"Operationen","operations"))}
+                        }
+                        Ok(Outcome::CompletedUnarchived{operations,reason,..})=>{
+                            self.job.remove(&done.renamed);
+                            format!("{} · {operations}\n{}",t(en,"Dateioperationen abgeschlossen. Journal noch nicht archiviert.","File operations completed. Journal not archived."),reason)
+                        }
+                        Ok(Outcome::Cancelled{applied,..})=>format!("{} · {applied}\n{}",t(en,"Abgebrochen nach Operationen","Cancelled after operations"),t(en,"Wiederherstellung im Verlauf prüfen.","Review recovery in History.")),
+                        Ok(Outcome::Stopped{applied,reason,..})=>format!("{} · {applied}\n{reason}\n{}",t(en,"Angehalten nach protokollierten Operationen","Stopped after recorded operations"),t(en,"Wiederherstellung im Verlauf prüfen.","Review recovery in History.")),
+                        Err(error)=>format!("{}: {error}\n{}",t(en,"Auftrag nicht bestätigt abgeschlossen","Job completion not confirmed"),t(en,"Verlauf und Wiederherstellung prüfen.","Check History and recovery.")),
+                    };
+                    if let Some(warning)=done.retention_warning{msg.push_str("\n");msg.push_str(&warning);}
+                    msg
+                }
+                Err(error)=>format!("{}: {error}",t(en,"Ergebnis unbekannt","Result unknown")),
+            };
+            self.scan_recovery();self.refresh();
+            ui.set_result_message(message.into());ui.set_result_open(true);
+        }
+    }
+    fn close_result(&mut self,history:bool) {
+        if let Some(ui)=self.ui.upgrade(){ui.set_result_open(false);}
+        if history{self.open_history();}
     }
 }
 

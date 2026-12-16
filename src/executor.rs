@@ -100,11 +100,21 @@ fn key(name: &str) -> String {
 }
 
 pub fn prepare(requests: Vec<RequestedChange>) -> io::Result<Prepared> {
+    let running = fs::canonicalize(std::env::current_exe()?)?;
+    let app = running.parent().ok_or_else(|| invalid("Missing application directory"))?;
+    let storage = key(&app.join("data").to_string_lossy());
+    let own_exe = key(&running.to_string_lossy());
     let mut groups: BTreeMap<PathBuf, Vec<&RequestedChange>> = BTreeMap::new();
     let mut seen = HashSet::new();
     let mut changed = 0;
     for request in &requests {
         let c = &request.captured;
+        if key(&c.directory.join(&c.source).to_string_lossy()) == own_exe
+            || c.directory.ancestors().any(|p| key(&p.to_string_lossy()) == storage)
+            || c.directory.ancestors().any(|p| p.parent() == Some(app)
+                && p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.to_ascii_lowercase().starts_with(".renamexar-update-"))) {
+            return Err(invalid("Application executable or storage cannot be renamed"));
+        }
         if !seen.insert((c.stamp.id.volume, c.stamp.id.file)) {
             return Err(invalid("Duplicate file identity"));
         }
@@ -213,6 +223,7 @@ impl Storage {
 #[derive(Debug)]
 pub enum Outcome {
     Completed { journal: PathBuf, operations: usize },
+    CompletedUnarchived { journal: PathBuf, operations: usize, reason: String },
     Cancelled { journal: PathBuf, applied: usize },
     Stopped { journal: PathBuf, applied: usize, reason: String },
 }
@@ -301,10 +312,10 @@ fn run(
         return Ok(Outcome::Stopped { journal: path, applied: journal.state().applied, reason: e.to_string() });
     }
     drop(journal);
-    let archived = storage.archive(&path)?;
-    // Retention failure is reported separately by the history API. Never
-    // change a successful file operation into a second rename attempt.
-    Ok(Outcome::Completed { journal: archived, operations: count })
+    Ok(match storage.archive(&path) {
+        Ok(journal) => Outcome::Completed { journal, operations: count },
+        Err(error) => Outcome::CompletedUnarchived { journal: path, operations: count, reason: error.to_string() },
+    })
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -662,12 +673,20 @@ fn restore_at(
     }
     j.restored()?;
     drop(j);
-    let archived = storage.archive(&path)?;
-    Ok(Outcome::Completed { journal: archived, operations: total })
+    Ok(match storage.archive(&path) {
+        Ok(journal) => Outcome::Completed { journal, operations: total },
+        Err(error) => Outcome::CompletedUnarchived { journal: path, operations: total, reason: error.to_string() },
+    })
 }
 
 /// A crash after completion but before moving app metadata must not require
 /// a user-file mutation. Only terminal records are eligible.
+pub fn recovery_is_terminal(name: &str) -> io::Result<bool> {
+    if !job_name(name) { return Err(invalid("Invalid journal name")); }
+    let state = owned_record(&program_dir()?.join("data/recovery").join(name))?;
+    Ok((state.complete || state.restored) && !state.pending_intent)
+}
+
 pub fn archive_terminal(name: &str) -> io::Result<PathBuf> {
     if !job_name(name) { return Err(invalid("Invalid journal name")); }
     let storage = Storage::open(&program_dir()?)?;

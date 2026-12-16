@@ -154,7 +154,17 @@ export component MainWindow inherits Window {
     in-out property <int> profile-index: 0;
     in property <int> history-limit: 20;
     in-out property <bool> reset-confirm: false;
-    property <bool> editable: !root.busy && !root.check-open && !root.settings-open && !root.history-open;
+    in property <bool> recovery-blocked: false;
+    in property <bool> history-action: false;
+    in property <int> history-index: -1;
+    in property <string> confirm-label: "";
+    in property <bool> executing: false;
+    in property <bool> cancel-requested: false;
+    in property <string> progress-text: "";
+    in property <float> progress-value: 0;
+    in-out property <bool> result-open: false;
+    in property <string> result-message: "";
+    property <bool> editable: !root.busy && !root.check-open && !root.settings-open && !root.history-open && !root.result-open;
 
     callback window-command(int);
     callback pick(bool);
@@ -178,6 +188,12 @@ export component MainWindow inherits Window {
     callback open-history();
     callback select-history(int);
     callback reset-settings();
+    callback review-history(int);
+    callback confirm-checked();
+    callback dismiss-check();
+    callback cancel-execution();
+    callback execution-finished();
+    callback close-result(bool);
 
     VerticalLayout {
         padding: 12px; spacing: 9px;
@@ -303,7 +319,7 @@ export component MainWindow inherits Window {
             Action {label: "×"; width: 32px; enabled: root.editable; clicked => {root.rule-command(3);} }
         }
         if root.rule-error != "": Label { text: root.rule-error; color: Xar.error; height: 20px; overflow: elide; }
-        Label {text: root.summary; color: Xar.muted; font-size: 11px; height: 18px; overflow: elide;}
+        Label {text: root.recovery-blocked ? (root.english ? "Recovery required · open History" : "Wiederherstellung erforderlich · Verlauf öffnen") : root.summary; color: root.recovery-blocked ? Xar.warning : Xar.muted; font-size: 11px; height: 18px; overflow: elide;}
         HorizontalLayout {
             height: 32px; spacing: 10px;
             Label {text: "/"; color: Xar.cyan; font-weight: 700;}
@@ -389,10 +405,10 @@ export component MainWindow inherits Window {
                 if root.history-rows.length == 0: Label {text: root.english ? "No records" : "Keine Aufträge"; color: Xar.muted; height: 32px;}
                 ListView {
                     vertical-stretch: 1; horizontal-scrollbar-policy: always-off; viewport-width: self.visible-width;
-                    for item[index] in root.history-rows: Action {label: item; horizontal-stretch: 1; clicked => {root.select-history(index);}}
+                    for item[index] in root.history-rows: Action {label: item; selected: index == root.history-index; horizontal-stretch: 1; enabled: !root.busy && !root.check-open; clicked => {root.select-history(index);}}
                 }
                 Label {text: root.history-detail; wrap: word-wrap; color: Xar.muted; height: 80px;}
-                HorizontalLayout {Rectangle {horizontal-stretch: 1;} Action {label: root.english ? "Close" : "Schließen"; width: 90px; clicked => {root.history-open = false;}}}
+                HorizontalLayout {Rectangle {horizontal-stretch: 1;} Action {label: root.english ? "Close" : "Schließen"; width: 90px; enabled: !root.busy; clicked => {root.history-open = false;}} Action {label: root.english ? "Review recovery" : "Wiederherstellung prüfen"; width: 190px; primary: true; enabled: root.history-action && !root.busy; clicked => {root.review-history(root.history-index);}}}
             }
         }
     }
@@ -406,8 +422,45 @@ export component MainWindow inherits Window {
                 padding: 18px; spacing: 10px;
                 Label {text: root.english ? "Job review" : "Auftragsprüfung"; font-size: 19px; color: Xar.title; height: 28px;}
                 Label {text: root.check-message; wrap: word-wrap; vertical-stretch: 1;}
-                Label {text: root.english ? "Execution remains disabled pending native validation." : "Ausführung bleibt bis zur nativen Prüfung gesperrt."; color: Xar.warning; wrap: word-wrap; height: 32px;}
-                HorizontalLayout {Rectangle {horizontal-stretch: 1;} Action {label: root.english ? "Close" : "Schließen"; width: 90px; clicked => {root.check-open = false;}}}
+                HorizontalLayout {Rectangle {horizontal-stretch: 1;} Action {label: root.english ? "Cancel" : "Abbrechen"; width: 98px; clicked => {root.dismiss-check();}} if root.confirm-label != "": Action {label: root.confirm-label; width: 240px; primary: true; clicked => {root.confirm-checked();}}}
+            }
+        }
+    }
+    if root.executing: Rectangle {
+        width: parent.width; height: parent.height; background: #00000088;
+        TouchArea {}
+        Rectangle {
+            width: min(460px,parent.width-40px); height: 180px; background: Xar.panel; border-color: Xar.border; border-width: 1px; border-radius: 6px;
+            VerticalLayout {
+                padding: 18px; spacing: 10px;
+                Label {text: root.english ? "Executing confirmed job" : "Bestätigter Auftrag läuft"; color: Xar.title; font-size: 19px;}
+                Label {text: root.progress-text; color: Xar.muted;}
+                Rectangle {
+                    height: 8px; border-radius: 4px; background: Xar.field;
+                    Rectangle {x: 0px; width: parent.width * max(0,min(1,root.progress-value)); height: parent.height; background: Xar.cyan; border-radius: 4px;}
+                }
+                Rectangle {vertical-stretch: 1;}
+                HorizontalLayout {Rectangle {horizontal-stretch: 1;} Action {label: root.cancel-requested ? (root.english ? "Stopping…" : "Wird angehalten…") : (root.english ? "Stop" : "Anhalten"); width: 156px; enabled: !root.cancel-requested; clicked => {root.cancel-execution();}}}
+            }
+        }
+    }
+    if root.result-open: Rectangle {
+        width: parent.width; height: parent.height; background: #00000088;
+        TouchArea {}
+        Rectangle {
+            width: min(540px,parent.width-40px); height: 250px; background: Xar.panel; border-color: Xar.border; border-width: 1px; border-radius: 6px;
+            VerticalLayout {
+                padding: 18px; spacing: 10px;
+                Label {text: root.english ? "Job result" : "Auftragsergebnis"; color: Xar.title; font-size: 19px; height: 28px;}
+                ScrollView {
+                    vertical-stretch: 1; horizontal-scrollbar-policy: always-off; viewport-width: self.visible-width;
+                    Label {text: root.result-message; width: parent.width; height: self.preferred-height; wrap: word-wrap; vertical-alignment: top;}
+                }
+                HorizontalLayout {
+                    Rectangle {horizontal-stretch: 1;}
+                    Action {label: root.english ? "History" : "Verlauf"; width: 96px; clicked => {root.close-result(true);}}
+                    Action {label: root.english ? "Close" : "Schließen"; width: 96px; primary: true; clicked => {root.close-result(false);}}
+                }
             }
         }
     }
