@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1000" height="170" viewBox="0 0 1000 170" role="img" aria-labelledby="title desc">
-<title id="title">RenameXar</title><desc id="desc">Planned batch file renaming by RendoXar</desc>
+<title id="title">RenameXar</title><desc id="desc">Local batch file renaming by RendoXar</desc>
 <rect width="1000" height="170" rx="12" fill="#0c1014"/>
 <rect x="1" y="1" width="998" height="168" rx="11" fill="none" stroke="#313b43"/>
 <g transform="translate(40 43) scale(1.3)">
@@ -7,7 +7,7 @@
 <path d="M59 8H44L25 32H40Z" fill="#d4f8ff"/><path d="M25 32H40L59 56H44Z" fill="#1ecfee"/>
 </g>
 <text x="145" y="83" font-family="Segoe UI,Arial,sans-serif" font-weight="700" font-size="46" fill="#f5f8fa">Rename<tspan fill="#1ecfee">Xar</tspan></text>
-<text x="148" y="115" font-family="Segoe UI,Arial,sans-serif" font-size="18" fill="#9aa8b2">Batch file renaming · Rust (planned) · Windows</text>
+<text x="148" y="115" font-family="Segoe UI,Arial,sans-serif" font-size="18" fill="#9aa8b2">Batch file renaming · Rust · Windows</text>
 <path d="M40 143H960" stroke="#313b43"/>
 <text x="960" y="132" text-anchor="end" font-family="Segoe UI,Arial,sans-serif" font-size="15" fill="#9aa8b2">by RendoXar</text>
 </svg>
