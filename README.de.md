@@ -20,7 +20,7 @@
 
 RenameXar ist ein eigenständiges, vollständig portables Windows-x64-Werkzeug zur Organisation von Dateinamen. Regeln kombinieren, alte und geplante Namen in der Live-Vorschau vergleichen, den ausgewählten Auftrag prüfen und die Umbenennung ausdrücklich bestätigen. Dateien bleiben in ihrem ursprünglichen Ordner; ihre Inhalte werden nicht verarbeitet.
 
-**Veröffentlicht: [RenameXar 0.1.0 — Initial Release](https://github.com/RendoXar/RenameXar/releases/tag/v0.1.0).** Die erste funktionsfähige Version nutzt die kompakte SEAMLESS-Arbeitsfläche (XAR DESIGN MASTER 1.0), Rust und Slint 1.17.1 mit Software-Rendering. Keine weitere Xar-Anwendung, kein Launcher und kein Hintergrunddienst erforderlich.
+**Veröffentlicht: [RenameXar 0.1.0 — Initial Release](https://github.com/RendoXar/RenameXar/releases/tag/v0.1.0).** Die erste funktionsfähige Version nutzt die kompakte SEAMLESS-Arbeitsfläche (ursprünglich XAR DESIGN MASTER 1.0), Rust und Slint 1.17.1 mit Software-Rendering. Die veröffentlichte Oberfläche ist eine produktspezifische Referenz im freigegebenen [XAR DESIGN MASTER 1.1 — SLINT REVISION](https://github.com/RendoXar/RendoXar/blob/main/docs/XAR-SEAMLESS-UI.md); daraus folgt keine neue native Abnahme. Keine weitere Xar-Anwendung, kein Launcher und kein Hintergrunddienst erforderlich.
 
 <a name="geplante-funktionen"></a>
 <a name="funktionen"></a>
@@ -83,7 +83,7 @@ Vor Dateiänderungen wird ein dauerhaftes Wiederherstellungsjournal geschrieben.
 
 Der optionale integrierte Updater prüft veröffentlichte GitHub-Releases. Er kontrolliert die konkrete Update-Datei und ihre SHA-256-Prüfsumme, bereitet das Update lokal vor und erfordert ausdrückliche Zustimmung zur Installation. Eine Wiederherstellungskopie bleibt bis zur Startbestätigung erhalten. Laut Produktvertrag sind Updates während eines Auftrags oder einer offenen Wiederherstellung gesperrt.
 
-Die praktische Live-Update- und Rollback-Abnahme steht noch aus. Automatisierte Updater-Tests bestätigen nicht den öffentlichen Updatepfad.
+Die praktische Live-Update- und Rollback-Abnahme steht noch aus; der Projektinhaber hat sie auf die nächste Version verschoben. Automatisierte Updater-Tests bestätigen nicht den öffentlichen Updatepfad.
 
 <a name="lokale-daten-und-datenschutz"></a>
 
@@ -122,7 +122,7 @@ Programmdatei: `target/release/renamexar.exe`. Der [Windows-Prüfworkflow](https
 | Nachweis | Bestätigtes Ergebnis |
 | --- | --- |
 | [Praktisch geprüfter Basisbuild](https://github.com/RendoXar/RenameXar/actions/runs/49928866255) | 53/53 automatisierte Tests, Strict Clippy und portables Paket |
-| [Jüngster geprüfter Codebuild](https://github.com/RendoXar/RenameXar/actions/runs/49936920657) | 55/55 automatisierte Tests, Strict Clippy, Rustfmt, festgeschriebener Software-Rendering-Abhängigkeitsgraph und portables Paket |
+| [Geprüfter Release-Codebuild](https://github.com/RendoXar/RenameXar/actions/runs/49936920657) | 55/55 automatisierte Tests, Strict Clippy, Rustfmt, festgeschriebener Software-Rendering-Abhängigkeitsgraph und portables Paket |
 | Praktische Basisabnahme | 12/12 und 29/29 Umbenennungen und Wiederherstellungen; weiterer Umbenennungsauftrag mit 150 Dateien vom Projektinhaber bestätigt |
 | Beobachtete Speicheranzeige der Basis im Leerlauf | Rund 6,1 MB im Windows-Task-Manager; weder Private Commit noch Spitzenverbrauch oder garantierte Anforderung |
 

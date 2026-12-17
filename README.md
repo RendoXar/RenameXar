@@ -20,7 +20,7 @@
 
 RenameXar is a standalone, fully portable Windows x64 utility for organizing file names. Combine rules, inspect the live preview of original and proposed names, check the selected job and explicitly confirm renaming. Files stay in their original directories; their contents are not processed.
 
-**Published: [RenameXar 0.1.0 — Initial Release](https://github.com/RendoXar/RenameXar/releases/tag/v0.1.0).** The first functional version uses the compact SEAMLESS workspace (XAR DESIGN MASTER 1.0), Rust and Slint 1.17.1 with software rendering. No separate Xar application, launcher or background service is required.
+**Published: [RenameXar 0.1.0 — Initial Release](https://github.com/RendoXar/RenameXar/releases/tag/v0.1.0).** The first functional version uses the compact SEAMLESS workspace (originally XAR DESIGN MASTER 1.0), Rust and Slint 1.17.1 with software rendering. The published interface is a product-specific reference in the approved [XAR DESIGN MASTER 1.1 — SLINT REVISION](https://github.com/RendoXar/RendoXar/blob/main/docs/XAR-SEAMLESS-UI.md); this does not imply a new native acceptance. No separate Xar application, launcher or background service is required.
 
 <a name="planned-features"></a>
 <a name="features"></a>
@@ -83,7 +83,7 @@ A durable recovery journal is written before file mutations. A failure or cancel
 
 The optional integrated updater checks published GitHub releases. It validates the exact update asset and SHA-256 checksum, stages the update locally and requires explicit installation consent. A recovery copy is retained until startup is acknowledged. Updates are not permitted while a job or unresolved recovery is active under the product contract.
 
-Practical live update and rollback acceptance is still pending. Do not interpret automated updater tests as confirmation of the public update path.
+Practical live update and rollback acceptance remains pending; the owner deferred it to the next version. Do not interpret automated updater tests as confirmation of the public update path.
 
 <a name="local-data-and-privacy"></a>
 
@@ -122,7 +122,7 @@ Executable: `target/release/renamexar.exe`. The [Windows verification workflow](
 | Evidence | Verified result |
 | --- | --- |
 | [Practical baseline build](https://github.com/RendoXar/RenameXar/actions/runs/49928866255) | 53/53 automated tests, strict Clippy and portable package |
-| [Latest verified code build](https://github.com/RendoXar/RenameXar/actions/runs/49936920657) | 55/55 automated tests, strict Clippy, Rustfmt, locked software-only graph and portable package |
+| [Verified release code build](https://github.com/RendoXar/RenameXar/actions/runs/49936920657) | 55/55 automated tests, strict Clippy, Rustfmt, locked software-only graph and portable package |
 | Practical baseline | 12/12 and 29/29 renames and restorations; an additional 150-file rename batch reported by the owner |
 | Observed baseline idle memory | Approximately 6.1 MB displayed in Windows Task Manager; not private commit, peak memory or a guaranteed requirement |
 
